@@ -10,6 +10,9 @@
  * expanded, and dynamically synchronized with the feature upgrades.
  * 3. SINGLE-FILE CONTINUITY: Keep the core architecture completely self-contained
  * within this file to maximize maintainability for automated development pipelines.
+ * The one exception is the shared icon set (`icons.tsx`: `ExportIcon`, `ImportIcon`,
+ * `ICON_BUTTON`, `IconButton`) and its menu (`MenuButton.tsx`): UI used more than once
+ * is a reusable component in its own file (workspace rule reusable-components).
  * ============================================================================
  *
  * ============================================================================
@@ -168,18 +171,24 @@
  * 13. [CSV Export — Three Modes]
  * - Mode depends on `settings.mergeFiles`:
  *
- *   A) Merge Files OFF — single button: "Export CSV"
+ * - Export and Import are icons, the words in the tooltip (pattern export-import-icons,
+ *   owner 2026-12-04): a tray with the arrow down = Export, the arrow up = Import.
+ *   `title` (tooltip) and `aria-label` carry the same `<Verb>: <what it does>` text.
+ *   The same pair serves the settings JSON in the Config row (`handleExportSettings`,
+ *   `handleImportSettings` through the hidden `settingsInputRef` input).
+ *
+ *   A) Merge Files OFF — one Export icon ("Export: current tab as CSV ...")
  *      → `handleExportTabCSV` exports only the currently visible tab,
  *        using sort + filter state already applied via `isolatedTable`.
  *
- *   B) Merge Files ON — two buttons rendered side-by-side:
- *      B1) "Export Merged CSV" → `handleExportMergedCSV`
+ *   B) Merge Files ON — one Export icon that opens a menu (`MenuButton`) of two items:
+ *      B1) "One merged CSV" → `handleExportMergedCSV`
  *          Produces ONE combined CSV. Each dataset block is preceded by
  *          a `FILE: <filename>` separator row, followed by its column
  *          headers and visible (sort+filter applied) rows. All rows are
  *          padded to the global max column width so the output remains
  *          a rectangular CSV (RFC 4180 friendly).
- *      B2) "Export All CSV Files" → `handleExportAllCSVFiles`
+ *      B2) "Each file separately" → `handleExportAllCSVFiles`
  *          Triggers one browser download per dataset. Each file contains
  *          its own header row + sort+filtered rows. Filenames use
  *          `<original>_exported.csv` via `makeExportFileName`.
@@ -190,13 +199,16 @@
  *
  * DESIGN PATTERNS:
  * - Single File Application: Everything is self-contained for easy maintenance.
- * - Custom SVGs inline to avoid dependency bloat.
+ * - Custom SVGs inline to avoid dependency bloat; the shared Export and Import
+ *   drawings live in `icons.tsx`.
  * ============================================================================
  */
 
 // @ts-ignore
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ExportIcon, IconButton, ImportIcon } from './icons';
+import { MenuButton } from './MenuButton';
 
 // ============================================================================
 // DEBUG SYSTEM
@@ -1119,6 +1131,8 @@ const App: React.FC = () => {
     const restoreRunIdRef = useRef<number>(0);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
+    /** hidden `.json` input behind the settings Import icon (Config row) */
+    const settingsInputRef = useRef<HTMLInputElement>(null);
 
     // -------------------------------------------------------------------------
     // ASYNC BOOT RESTORE
@@ -1646,47 +1660,25 @@ const App: React.FC = () => {
                     <input type="file" ref={fileInputRef} multiple accept=".csv" className="hidden" onChange={handleFileUpload} />
 
                     <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm shrink-0">
-                        <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
-                            <button onClick={handleTriggerFileInput} disabled={loadingState.active} className="cursor-pointer bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-5 py-2.5 rounded-lg font-semibold transition-colors text-center shadow-sm">Import CSV Files</button>
+                        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                            {/* Import and Export as icons, the words in the tooltip (pattern export-import-icons) */}
+                            <IconButton name="import-csv" onClick={handleTriggerFileInput} disabled={loadingState.active} title="Import: CSV files to view and clean (one or more)"><ImportIcon /></IconButton>
                             {dataSets.length > 0 && (
                                 <>
                                     {settings.mergeFiles ? (
-                                        <>
-                                            <button
-                                                onClick={handleExportMergedCSV}
-                                                disabled={loadingState.active}
-                                                className="cursor-pointer bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-5 py-2.5 rounded-lg font-semibold transition-colors text-center shadow-sm flex items-center gap-2 justify-center"
-                                                title="Export all visible data as ONE merged CSV file (filename separator rows between blocks)"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                                </svg>
-                                                Export Merged CSV
-                                            </button>
-                                            <button
-                                                onClick={handleExportAllCSVFiles}
-                                                disabled={loadingState.active}
-                                                className="cursor-pointer bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-5 py-2.5 rounded-lg font-semibold transition-colors text-center shadow-sm flex items-center gap-2 justify-center"
-                                                title="Export each file separately with current sort & filters applied (one download per file)"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-3m5-9l-7 7m0 0V6m0 7h7" />
-                                                </svg>
-                                                Export All CSV Files
-                                            </button>
-                                        </>
-                                    ) : (
-                                        <button
-                                            onClick={handleExportTabCSV}
+                                        <MenuButton
+                                            name="export-csv"
+                                            icon={<ExportIcon />}
                                             disabled={loadingState.active}
-                                            className="cursor-pointer bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-5 py-2.5 rounded-lg font-semibold transition-colors text-center shadow-sm flex items-center gap-2 justify-center"
-                                            title="Export current tab with sort & filters applied"
-                                        >
-                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                            </svg>
-                                            Export CSV
-                                        </button>
+                                            title="Export: all visible data as CSV, one merged file or each file separately"
+                                            items={[
+                                                { key: 'merged', label: 'One merged CSV', hint: 'All visible data as ONE merged CSV file (filename separator rows between blocks)' },
+                                                { key: 'each', label: 'Each file separately', hint: 'Current sort & filters applied (one download per file)' },
+                                            ]}
+                                            onPick={key => (key === 'merged' ? handleExportMergedCSV() : handleExportAllCSVFiles())}
+                                        />
+                                    ) : (
+                                        <IconButton name="export-csv" onClick={handleExportTabCSV} disabled={loadingState.active} title="Export: current tab as CSV with sort & filters applied"><ExportIcon /></IconButton>
                                     )}
                                     <button
                                         onClick={handleClearData}
@@ -1701,8 +1693,9 @@ const App: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-2 text-sm w-full md:w-auto">
                             <span className="text-slate-500 dark:text-slate-400 mr-2 font-medium">Config:</span>
                             <button onClick={handleResetSettings} className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-md hover:bg-slate-200 dark:hover:bg-slate-700 transition font-medium">Reset</button>
-                            <button onClick={handleExportSettings} className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-md hover:bg-slate-200 dark:hover:bg-slate-700 transition font-medium">Export JSON</button>
-                            <label className="cursor-pointer px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-md hover:bg-slate-200 dark:hover:bg-slate-700 transition font-medium">Import JSON<input type="file" accept=".json" className="hidden" onChange={handleImportSettings} /></label>
+                            <IconButton name="export-settings" onClick={handleExportSettings} title="Export: settings as a JSON file"><ExportIcon /></IconButton>
+                            <IconButton name="import-settings" onClick={() => settingsInputRef.current?.click()} title="Import: settings from a JSON file made by Export"><ImportIcon /></IconButton>
+                            <input type="file" ref={settingsInputRef} accept=".json" className="hidden" onChange={handleImportSettings} />
                             {hasActiveFilters && <button onClick={() => setColumnFilters({})} className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 rounded-md hover:bg-blue-100 dark:hover:bg-blue-900/50 transition font-medium text-xs">Clear All Filters</button>}
                         </div>
                     </div>

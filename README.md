@@ -17,13 +17,14 @@ break standard SQL or naive CSV parsers. This application uses a custom heuristi
 ### 2. Tailored UI/UX Enhancements
 * **Natural Sort Order:** Loaded files and tabs are sorted via `Intl.Collator` with numeric ordering (`file2.csv`
   comes before `file10.csv`)
-* **Import:** Click the empty-state placeholder or the Import CSV Files button to open the file picker
+* **Import:** Click the empty-state placeholder or the Import icon (a tray with the arrow up) to open the file picker;
+  Export is the same tray with the arrow down, hover an icon to see what it does
 * **Column Types:** Each column is detected as text, number, percent, currency or market cap; the badge in the header
   shows the type and cycles it on click. Sorting and numeric filters follow the type
 * **Sticky Layout:** Sticky table headers, plus pinned columns: the anchor button in a column header keeps that column
   at the left edge on horizontal scroll. Pins are per file in tabs and shared in merge view
 * **Merge View and Export:** Show all files as stacked blocks, export the active tab, one merged CSV or every file
-  separately, with sort and filters applied
+  separately, with sort and filters applied (in merge view the Export icon opens a menu with the two ways)
 
 ### 3. State Persistence & StrictMode Safety
 * Features **Synchronous Lazy State Initialization** from `localStorage` to avoid multi-effect race conditions and

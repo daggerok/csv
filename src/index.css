@@ -42,6 +42,11 @@
  *     • Light theme thumb: slate-300 (#cbd5e1), hover slate-400 (#94a3b8)
  *     • Dark theme thumb : slate-700 (#334155), hover slate-600 (#475569)
  *
+ * 4. [Touch Hit Area]
+ * - `.hit`: on touch screens (`pointer: coarse`) a small icon button (Export and Import,
+ *   `icons.tsx` `ICON_BUTTON`) gets an invisible area around it (`--hit-y`, `--hit-x`),
+ *   so a finger that misses by a few pixels still hits it; the drawn button keeps its size.
+ *
  * DESIGN PATTERNS:
  * - Utility-First: Avoid over-nesting CSS; use Tailwind classes where possible.
  * - Theme Consistency: All colors must derive from the Tailwind theme or explicit CSS variables.
@@ -119,4 +124,12 @@
 .table-container::-webkit-scrollbar-corner,
 .themed-scroll::-webkit-scrollbar-corner {
     background: transparent;
+}
+
+/* ============================================================================
+ * TOUCH HIT AREA (see header section 4)
+ * ============================================================================ */
+@media (pointer: coarse) {
+    .hit:where(:not(.absolute, .fixed)) { position: relative; }
+    .hit::after { content: ''; position: absolute; inset: calc(-1 * var(--hit-y, 8px)) calc(-1 * var(--hit-x, 2px)); }
 }
