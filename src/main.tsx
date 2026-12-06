@@ -209,6 +209,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallba
 import { createRoot } from 'react-dom/client';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
+import { DARK_QUERY, DEFAULT_THEME_MODE, SETTINGS_KEY, isDarkTheme, nextThemeMode, themeFromSettings, type ThemeMode } from './theme';
+import { ThemeButton } from './ThemeButton';
 
 // ============================================================================
 // DEBUG SYSTEM
@@ -259,7 +261,7 @@ const COLUMN_TYPE_COLORS: Record<ColumnType, string> = {
 const NUMERIC_FILTER_TYPES: Set<ColumnType> = new Set(['number', 'percent', 'currency']);
 
 interface AppSettings {
-    theme: 'light' | 'dark';
+    theme: ThemeMode;
     firstRowIsHeader: boolean;
     mergeFiles: boolean;
     stickyHeaders: boolean;
@@ -308,7 +310,7 @@ interface FilterExpression { orGroups: FilterCondition[][]; }
 // ============================================================================
 
 /** localStorage key for persisted app settings (theme, toggles, column overrides, filters, etc.) */
-const LOCALSTORAGE_SETTINGS_KEY = 'csvViewer_settings';
+const LOCALSTORAGE_SETTINGS_KEY = SETTINGS_KEY;
 
 /** localStorage key for persisted dataset content (when rememberData is enabled) */
 const LOCALSTORAGE_DATA_KEY = 'csvViewer_datasets';
@@ -322,7 +324,7 @@ const LOCALSTORAGE_DATA_KEY = 'csvViewer_datasets';
 const LOCALSTORAGE_MAX_DATA_MB = 4;
 
 const DEFAULT_SETTINGS: AppSettings = {
-    theme: 'light',
+    theme: DEFAULT_THEME_MODE,
     firstRowIsHeader: false,
     mergeFiles: false,
     stickyHeaders: true,
@@ -739,7 +741,7 @@ function sanitizeSettings(raw: unknown): AppSettings {
         : {};
     const sort = isPlainObject(s.sortState) ? s.sortState : {};
     return {
-        theme: s.theme === 'dark' ? 'dark' : 'light',
+        theme: themeFromSettings(s),
         firstRowIsHeader: bool('firstRowIsHeader'),
         mergeFiles: bool('mergeFiles'),
         stickyHeaders: bool('stickyHeaders'),
@@ -1233,9 +1235,48 @@ const App: React.FC = () => {
         try { localStorage.setItem(LOCALSTORAGE_SETTINGS_KEY, JSON.stringify(settings)); } catch (err) {
             console.warn('[Settings] Failed to persist settings to localStorage:', err);
         }
-        if (settings.theme === 'dark') document.documentElement.classList.add('dark');
-        else document.documentElement.classList.remove('dark');
     }, [settings]);
+
+    // --- Theme: light, dark or system (Auto follows the OS setting live); the inline script of index.html paints the first frame ---
+    const [systemDark, setSystemDark] = useState<boolean>(() => {
+        try { return window.matchMedia(DARK_QUERY).matches; } catch { return false; }
+    });
+    useEffect(() => {
+        let query: MediaQueryList | null = null;
+        try { query = window.matchMedia(DARK_QUERY); } catch { /* no matchMedia: system stays light */ }
+        if (!query) return undefined;
+        const on = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+        query.addEventListener('change', on);
+        return () => query.removeEventListener('change', on);
+    }, []);
+    // another tab saved the settings record: follow its theme only (nothing is written for the event itself, and an equal theme changes nothing, so two tabs never ping-pong)
+    useEffect(() => {
+        const on = (e: StorageEvent) => {
+            if (e.key !== LOCALSTORAGE_SETTINGS_KEY) return;
+            let raw: unknown = null;
+            try { raw = e.newValue ? JSON.parse(e.newValue) : null; } catch { raw = null; }
+            const next = themeFromSettings(raw);
+            setSettings(prev => (prev.theme === next ? prev : { ...prev, theme: next }));
+        };
+        window.addEventListener('storage', on);
+        return () => window.removeEventListener('storage', on);
+    }, []);
+    const dark = isDarkTheme(settings.theme, systemDark);
+    useLayoutEffect(() => {
+        const root = document.documentElement;
+        root.classList.toggle('dark', dark);
+        root.dataset.themeMode = settings.theme;
+        root.style.backgroundColor = dark ? '#0f172a' : '#f8fafc';
+        root.style.colorScheme = dark ? 'dark' : 'light';
+    }, [dark, settings.theme]);
+    // paper is always light
+    useEffect(() => {
+        const before = () => document.documentElement.classList.remove('dark');
+        const after = () => document.documentElement.classList.toggle('dark', dark);
+        window.addEventListener('beforeprint', before);
+        window.addEventListener('afterprint', after);
+        return () => { window.removeEventListener('beforeprint', before); window.removeEventListener('afterprint', after); };
+    }, [dark]);
 
     // --- Sync columnFilters into settings for persistence ---
     useEffect(() => {
@@ -1650,9 +1691,7 @@ const App: React.FC = () => {
                             <input type="checkbox" checked={settings.rememberData} onChange={e => handleToggleRememberData(e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500 bg-slate-100 border-slate-300" />
                             <span className={`font-semibold ${settings.rememberData ? 'text-orange-600 dark:text-orange-400' : 'text-slate-500'}`}>Remember Data</span>
                         </label>
-                        <button onClick={() => updateSetting('theme', settings.theme === 'light' ? 'dark' : 'light')} className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition" title="Toggle Theme">
-                            {settings.theme === 'light' ? '🌙' : '☀️'}
-                        </button>
+                        <ThemeButton mode={settings.theme} systemDark={systemDark} onCycle={() => updateSetting('theme', nextThemeMode(settings.theme))} />
                     </div>
                 </header>
 
