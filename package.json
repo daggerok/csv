@@ -4,25 +4,19 @@
   "description": "CSV Viewer",
   "source": "src/index.html",
   "scripts": {
-    "clean": "rimraf -rf dist",
+    "clean": "rm -rf dist",
     "preserve": "npm run clean",
     "prebuild": "npm run clean",
     "build-github-pages": "npm run build -- --public-url=/csv/",
     "serve": "parcel --no-cache --no-source-maps",
     "build": "parcel build --no-cache --no-source-maps",
-    "start": "pm2 start 'npm run serve' --name app",
-    "restart": "pm2 restart app",
-    "stop": "pm2 kill",
-    "logs": "pm2 logs",
     "test": "npm run build",
     "dev": "npm run test -- --watchAll"
   },
   "keywords": [
     "parcel",
-    "rimraf",
     "sass",
-    "jest",
-    "pm2"
+    "jest"
   ],
   "author": "Maksim Kostromin / GitHub: daggerok",
   "license": "MIT",
@@ -39,8 +33,6 @@
     "@types/node": "26.6.11",
     "jest": "30.5.2",
     "parcel": "2.16.4",
-    "pm2": "7.1.2",
-    "rimraf": "6.1.4",
     "sass": "1.108.1",
     "@tailwindcss/postcss": "4.3.5",
     "@types/papaparse": "5.5.2",
