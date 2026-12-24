@@ -13,6 +13,7 @@
  * The one exception is the shared icon set (`icons.tsx`: `ExportIcon`, `ImportIcon`,
  * `ICON_BUTTON`, `IconButton`) and its menu (`MenuButton.tsx`): UI used more than once
  * is a reusable component in its own file (workspace rule reusable-components).
+ * `SkippedRowsNote.tsx` is one too. The parser is in `csvParser.ts`, so that tests can import it.
  * ============================================================================
  *
  * ============================================================================
@@ -39,9 +40,11 @@
  * - CSVs may contain unstructured preamble/postamble.
  * - The heuristic algorithm splits the file into rows in one quote-aware pass
  * (quoted fields may contain commas, "" and newlines), and counts columns.
- * - It isolates the longest contiguous block of rows that share the same
- * (or majority) column length, effectively stripping out non-tabular text
- * and account summaries.
+ * - It isolates the longest contiguous block of rows that starts at the
+ * majority column length and ends at a one-cell row, effectively stripping out
+ * non-tabular text and account summaries. Uneven rows inside it are kept and padded.
+ * - Rows left out of the table are counted (`DataSet.skippedRows`) and the
+ * number is shown above the table (`SkippedRowsNote`).
  *
  * 3. [Dynamic Column Renaming & Custom Headers Registry]
  * - Allows inline editing of table headers using a pencil button.
@@ -207,9 +210,11 @@
 // @ts-ignore
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { extractValidTableData, maxRowLength } from './csvParser';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
 import { DARK_QUERY, DEFAULT_THEME_MODE, SETTINGS_KEY, isDarkTheme, nextThemeMode, themeFromSettings, type ThemeMode } from './theme';
+import { SkippedRowsNote } from './SkippedRowsNote';
 import { ThemeButton } from './ThemeButton';
 
 // ============================================================================
@@ -278,7 +283,8 @@ interface AppSettings {
     sortState: SortState;
 }
 
-interface DataSet { fileName: string; data: string[][]; }
+/** `skippedRows`: rows of the file left out of the table; absent in data remembered before it was counted. */
+interface DataSet { fileName: string; data: string[][]; skippedRows?: number; }
 interface SortState { columnIndex: number | null; direction: 'asc' | 'desc'; }
 
 interface LoadingState {
@@ -383,75 +389,8 @@ dbg('NEEDS_BOOT_RESTORE =', NEEDS_BOOT_RESTORE);
 // CSV PARSING
 // ============================================================================
 
-/** RFC 4180 split of the whole text into rows: quoted fields may contain commas, "" and newlines. */
-function parseCSVText(text: string): string[][] {
-    const rows: string[][] = [];
-    let row: string[] = [];
-    let field = '';
-    let inQuotes = false;
-    let sawAny = false;
-    for (let i = 0; i < text.length; i++) {
-        const char = text[i];
-        if (inQuotes) {
-            if (char === '"') {
-                if (text[i + 1] === '"') { field += '"'; i++; }
-                else inQuotes = false;
-            } else field += char;
-            continue;
-        }
-        // A quote opens a quoted field only as the first character of the field: a bare " inside a value
-        // (PIPE 12" STEEL) is text, otherwise the rest of the file is swallowed into one field
-        if (char === '"' && field.trim() === '') { inQuotes = true; sawAny = true; field = ''; continue; }
-        if (char === ',') { row.push(field.trim()); field = ''; sawAny = true; continue; }
-        if (char === '\r' && text[i + 1] === '\n') continue;
-        if (char === '\n' || char === '\r') {
-            row.push(field.trim());
-            if (sawAny || row.length > 1) rows.push(row);
-            row = []; field = ''; sawAny = false;
-            continue;
-        }
-        field += char; sawAny = true;
-    }
-    row.push(field.trim());
-    if (sawAny || row.length > 1) rows.push(row);
-    return rows;
-}
-
-/** Longest row length. A loop, not Math.max(...rows): spreading ~150k+ arguments overflows the V8 stack. */
-function maxRowLength(rows: readonly (readonly unknown[])[], min = 0): number {
-    let max = min;
-    for (const row of rows) if (row.length > max) max = row.length;
-    return max;
-}
-
-function extractValidTableData(rawText: string): string[][] {
-    const parsedLines = parseCSVText(rawText).filter(row => row.some(cell => cell !== ''));
-    if (parsedLines.length === 0) return [];
-    const colCounts: Record<number, number> = {};
-    parsedLines.forEach(row => { if (row.length >= 2) colCounts[row.length] = (colCounts[row.length] || 0) + 1; });
-    let targetColLength = 0, maxOccurrences = 0;
-    for (const [lengthStr, count] of Object.entries(colCounts)) {
-        if (count > maxOccurrences) { maxOccurrences = count; targetColLength = parseInt(lengthStr, 10); }
-    }
-    if (targetColLength === 0) targetColLength = maxRowLength(parsedLines);
-    // Rows one field shorter belong to the table too: Fidelity data rows end with a comma, so the
-    // header has one field less than every data row and used to be dropped. Rows are padded, never cut
-    const tableData: string[][] = [];
-    let isRecording = false;
-    for (const row of parsedLines) {
-        // one wider row inside the table is kept (an unquoted comma), but a wider preamble line never starts it
-        const fits = row.length >= Math.max(2, targetColLength - 1) && row.length <= targetColLength + (isRecording ? 1 : 0);
-        if (fits) {
-            isRecording = true;
-            tableData.push(row);
-        } else if (isRecording && row.length < targetColLength - 1) { break; }
-    }
-    if (tableData.length === 0) return parsedLines;
-    let width = maxRowLength(tableData);
-    // a trailing column that is empty in every row (the trailing comma) is not a column
-    while (width > 1 && tableData.every(r => (r[width - 1] ?? '') === '')) width--;
-    return tableData.map(r => (r.length >= width ? r.slice(0, width) : [...r, ...Array.from({ length: width - r.length }, () => '')]));
-}
+// `parseCSVText`, `maxRowLength` and `extractValidTableData` live in `csvParser.ts`: this file mounts the app when
+// it is imported, so tests cannot import from it
 
 // ============================================================================
 // COLUMN TYPE DETECTION & VALUE EXTRACTION
@@ -1425,8 +1364,8 @@ const App: React.FC = () => {
             try {
                 const rawText = await readFileAsText(file);
                 await yieldToMain();
-                const cleanedData = extractValidTableData(rawText);
-                newResults.push({ fileName: file.name, data: cleanedData });
+                const { rows, skippedRows } = extractValidTableData(rawText);
+                newResults.push({ fileName: file.name, data: rows, skippedRows });
             } catch (err) { console.error(`Error processing ${file.name}:`, err); }
             setLoadingState(prev => ({ ...prev, current: i + 1 }));
             await yieldToMain();
@@ -1761,6 +1700,7 @@ const App: React.FC = () => {
                                     <span className="text-blue-500 dark:text-blue-500">({isolatedTable.totalBeforeFilter - isolatedTable.rows.length} filtered out)</span>
                                 </div>
                             )}
+                            {!settings.mergeFiles && <SkippedRowsNote count={dataSets[activeTab]?.skippedRows} className="block px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0" />}
                             <div className="flex-1 overflow-auto table-container relative min-h-0">
                                 {settings.mergeFiles ? (
                                     <div className="space-y-12 bg-slate-50/30 dark:bg-slate-900/10 w-max min-w-full">
@@ -1777,6 +1717,7 @@ const App: React.FC = () => {
                                                             <span className="sticky left-0 px-4 text-xs font-bold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 z-10 py-1">
                                                                 FILE [{fileIdx + 1}/{dataSets.length}]: {dataset.fileName}
                                                                 {hasActiveFilters && <span className="ml-2 text-blue-500">({sorted.length}/{rows.length} rows)</span>}
+                                                                <SkippedRowsNote count={dataset.skippedRows} className="ml-2" />
                                                             </span>
                                                             <span className="sticky right-0 px-4 text-[10px] uppercase tracking-wider font-semibold text-blue-700/50 dark:text-blue-400/50 bg-blue-50 dark:bg-blue-950 z-10 py-1">Merged Block</span>
                                                         </div>

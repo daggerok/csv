@@ -10,9 +10,11 @@ exports. Built with **Bun**, **Parcel**, **TypeScript** and **TailwindCSS v4**
 Brokerage firms and financial reports typically contain messy headers, account preambles, and legal footers that
 break standard SQL or naive CSV parsers. This application uses a custom heuristic processor:
 * **Token Isolation:** Parses fields respecting double quotes, escaped quotes (`""`) and newlines inside quotes
-* **Density Metrics:** Picks the most common column count across all rows, filtering out metadata lines
-* **Contiguous Block Extraction:** Keeps the block of rows that fit that width (Fidelity data rows carry one extra
-  trailing comma), discarding preambles, postambles and legal disclaimers
+* **Density Metrics:** Picks the most common column count across all rows (the larger one on a tie)
+* **Contiguous Block Extraction:** A block starts at a row of that width (Fidelity data rows carry one extra trailing
+  comma) and ends at a row of one cell, such as a title or a quoted disclaimer. The longest block is the table. Rows
+  with missing or extra cells stay in it, padded with empty cells
+* **Nothing Dropped Silently:** When rows of the file are not in the table, their number is shown above it
 
 ### 2. Tailored UI/UX Enhancements
 * **Natural Sort Order:** Loaded files and tabs are sorted via `Intl.Collator` with numeric ordering (`file2.csv`
@@ -116,9 +118,9 @@ already are
 imported. `bun audit` reports 33 vulnerabilities, all in dev tooling (`pm2`, Parcel, Jest), the production graph is
 clean. Fix: drop unused packages, drop or upgrade `pm2`
 
-### No tests
-`bun run test` only runs the build and CI only builds. Fix: unit tests for the parser, filter grammar, type
-detection and export, fixture tests on real Fidelity CSVs, run them in CI
+### Few tests
+`bun test` covers the theme and the table extraction and runs in CI, `bun run test` is still only the build. Fix:
+unit tests for the filter grammar, type detection and export
 
 ### Accessibility and error reporting
 The empty-state upload area is a clickable `<div>` (not reachable by keyboard), per-file import errors only go to

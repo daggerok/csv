@@ -19,6 +19,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
       - run: bun install -E
+      # Tests check pull requests and branches, not master after the merge
+      - run: bun test
+        if: github.ref != 'refs/heads/master'
       - run: bun run build
       - run: bun run build-github-pages
   npm-check-updates:
