@@ -1,7 +1,7 @@
 /// <reference types="bun" />
 // The table found in a CSV text: no row is lost without being counted. All data is made up
 import { describe, expect, test } from 'bun:test';
-import { extractValidTableData } from './csvParser';
+import { extractValidTableData, detectDelimiter } from './csvParser';
 
 const HEADER = 'Symbol,Name,Shares,Price,Value';
 const line = (i: number) => `SYM${i},Fund ${i},${i},10,${i * 10}`;
@@ -52,5 +52,22 @@ describe('extractValidTableData', () => {
     test('an empty file and a file of one column', () => {
         expect(extractValidTableData('')).toEqual({ rows: [], skippedRows: 0 });
         expect(extract('Symbol', 'AAA', 'BBB')).toEqual({ rows: [['Symbol'], ['AAA'], ['BBB']], skippedRows: 0 });
+    });
+});
+
+describe('delimiter', () => {
+    test('a semicolon file with decimal commas keeps its header and values', () => {
+        const table = extractValidTableData('Name;Price;Qty\nDemo A;1,50;2\nDemo B;10,25;3');
+        expect(table.rows).toEqual([['Name', 'Price', 'Qty'], ['Demo A', '1,50', '2'], ['Demo B', '10,25', '3']]);
+    });
+
+    test('decimal commas without a header still mean a semicolon', () => {
+        expect(detectDelimiter('1,5;2,5\n3,5;4,5')).toBe(';');
+    });
+
+    test('a comma file with semicolons inside values stays a comma file', () => {
+        expect(detectDelimiter('id,tags\n1,a;b\n2,c;d')).toBe(',');
+        expect(detectDelimiter('name,note\nDemo,x;y\nOther,z;w')).toBe(',');
+        expect(detectDelimiter('a,b\n"x;y",2')).toBe(',');
     });
 });

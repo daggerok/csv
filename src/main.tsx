@@ -211,6 +211,7 @@ import { createRoot } from 'react-dom/client';
 import { ALL_COLUMN_TYPES, detectColumnType, extractNumericValue, isDayFirstColumn, sortRows, type ColumnType } from './columnTypes';
 import { extractValidTableData, maxRowLength } from './csvParser';
 import { createDataStore, indexedDbRecord, type DataSet } from './dataStore';
+import { decodeText } from './fileText';
 import { columnNames, detectHeaderRow, exportHeader, generatedName, renameColumn } from './headerRow';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
@@ -620,9 +621,9 @@ function yieldToMain(label?: string): Promise<void> {
 function readFileAsText(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = (e) => resolve(e.target?.result as string);
+        reader.onload = (e) => resolve(decodeText(e.target?.result as ArrayBuffer));
         reader.onerror = () => reject(new Error(`Failed to read: ${file.name}`));
-        reader.readAsText(file);
+        reader.readAsArrayBuffer(file);
     });
 }
 
@@ -1157,8 +1158,8 @@ const App: React.FC = () => {
             setLoadingState({ active: true, phase: 'rendering', current: 0, total: 0, fileName: '' });
             await yieldToMain();
         }
-        rememberDataRef.current = DEFAULT_SETTINGS.rememberData;
-        setSettings(DEFAULT_SETTINGS);
+        // Remember Data is a privacy choice, not a view setting: Reset leaves it as it is
+        setSettings(prev => ({ ...DEFAULT_SETTINGS, rememberData: prev.rememberData }));
         setSortState(DEFAULT_SORT_STATE);
         setColumnFilters({});
     }, [dataSets]);
@@ -1546,7 +1547,7 @@ const App: React.FC = () => {
                                                         {rows.map((row, ri) => (
                                                             <div key={ri} className="flex hover:bg-slate-50/50 dark:hover:bg-slate-900/50 transition-colors">
                                                                 {headers.map((_, ci) => (
-                                                                    <div key={ci} style={isPinned(ci) ? { left: mergePinOffset(ci) } : undefined} className={`px-4 py-2 shrink-0 w-[180px] text-slate-800 dark:text-slate-300 truncate ${isPinned(ci) ? 'sticky bg-white dark:bg-slate-950 font-medium z-10 border-r border-slate-200 dark:border-slate-800 shadow-2xs' : ''}`}>{row[ci] || ''}</div>
+                                                                    <div key={ci} title={row[ci] || undefined} style={isPinned(ci) ? { left: mergePinOffset(ci) } : undefined} className={`px-4 py-2 shrink-0 w-[180px] text-slate-800 dark:text-slate-300 truncate ${isPinned(ci) ? 'sticky bg-white dark:bg-slate-950 font-medium z-10 border-r border-slate-200 dark:border-slate-800 shadow-2xs' : ''}`}>{row[ci] || ''}</div>
                                                                 ))}
                                                             </div>
                                                         ))}
