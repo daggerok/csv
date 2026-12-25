@@ -13,7 +13,9 @@
  * The one exception is the shared icon set (`icons.tsx`: `ExportIcon`, `ImportIcon`,
  * `ICON_BUTTON`, `IconButton`) and its menu (`MenuButton.tsx`): UI used more than once
  * is a reusable component in its own file (workspace rule reusable-components).
- * `SkippedRowsNote.tsx` is one too. The parser is in `csvParser.ts`, so that tests can import it.
+ * `SkippedRowsNote.tsx` is one too. The logic that has tests lives in modules a test can import: the parser in
+ * `csvParser.ts`, column types and sorting in `columnTypes.ts`, the header row and column names in `headerRow.ts`,
+ * the remembered files in `dataStore.ts`.
  * ============================================================================
  *
  * ============================================================================
@@ -28,6 +30,8 @@
  * - `AppSettings`: Stores UI/UX settings (theme, header configurations,
  * multi-file merge state, custom column name mappings, column type overrides,
  * rememberData flag, structural sticky flags, and persisted column filters).
+ * - Header row: `detectHeaderRow` decides per file; `settings.headerByFile` keeps the user's correction by file name
+ * (the "1st Row = Header" checkbox: the open file in tab view, every file in merge view).
  * - `DataSet`: Represents a parsed CSV file with cleaned table rows.
  * - `SortState`: Tracks current sort column index and direction (asc/desc/null).
  * - Settings are initialized SYNCHRONOUSLY from `localStorage` to prevent
@@ -51,6 +55,8 @@
  * - Tracks the explicitly clicked header via a composite key (`fileIndex-colIndex`) to
  *   prevent focus-stealing, immediate unmount loops, and layout jumps during multi-file Merge View.
  * - Custom names are stored inside `settings.columnCustomNames` mapped by index.
+ * - Closing the editor with the text unchanged stores nothing (`renameColumn`).
+ * - Generated names (`Col 1`) are only shown: they are never stored and never exported (`exportHeader`).
  * - Works universally: if a file has no header row, user-defined names are preserved
  *   and injected seamlessly across file reloads.
  * - Inline edit widget provides three interaction paths:
@@ -97,14 +103,16 @@
  *
  * 8. [Column Type System & Smart Sort Engine]
  * - Each column can be assigned a `ColumnType` that controls sort comparison behavior.
- * - Supported types: 'string', 'number', 'percent', 'currency', 'marketcap'.
- * - Auto-detection via regex sampling. Manual override via type badge click.
+ * - Supported types: 'string', 'number', 'percent', 'currency', 'marketcap', 'date'.
+ * - Dates: 12/30/2025, 2025-12-30, Dec-30-2025, 30 Dec 2025, with an optional time. The whole column decides whether
+ * the day or the month comes first (`isDayFirstColumn`). Filters treat a date as text.
+ * - Auto-detection via sampling. Manual override via type badge click.
  *
  * 9. [Column Filter Engine]
  * - Per-column filter expressions parsed via `parseFilterExpression`.
  * - Expression grammar:
  *
- *   STRING MODE (type = string | marketcap):
+ *   STRING MODE (type = string | marketcap | date):
  *     Tokens separated by SPACE = AND operation (all must match).
  *     Tokens separated by COMMA = OR operation (any must match).
  *     Quoted tokens: "multi word" or 'multi word' = treated as single token.
@@ -131,36 +139,26 @@
  *   and synced back on every change. Reset Settings and Clear All Filters both
  *   clear persisted filters.
  *
- * 10. [Remember Data — LocalStorage Persistence for Imported Datasets]
+ * 10. [Remember Data — IndexedDB Persistence for Imported Datasets (`dataStore.ts`)]
  * - Toggleable via `settings.rememberData` checkbox in the header settings bar.
- * - When ENABLED:
- *     a) On every `dataSets` change, the current datasets are serialized to JSON
- *        and written to `localStorage` under key `LOCALSTORAGE_DATA_KEY`.
- *     b) On app boot, if `rememberData` is true AND stored data exists, datasets
- *        are restored ASYNCHRONOUSLY after the first React paint. The spinner
- *        is shown first, then data is parsed off the critical path, preventing
- *        any main-thread blocking or frozen-page experience.
- *     c) A size guard (`LOCALSTORAGE_MAX_DATA_MB`) prevents writes that would
- *        exceed the browser's localStorage quota. If the serialized data exceeds
- *        this limit, the write is skipped and a console warning is emitted.
- *        The setting remains enabled so smaller future imports will still persist.
- * - When DISABLED:
- *     a) Stored data under `LOCALSTORAGE_DATA_KEY` is immediately deleted.
- *     b) No persistence occurs on subsequent `dataSets` changes.
- * - When toggling FROM disabled TO enabled: current in-memory datasets are
- *   immediately persisted (if within size limit).
- * - The `Clear Data` button also removes persisted data from localStorage.
+ * - The files are in the IndexedDB database `csvViewer`, not in localStorage: its few MB are shared by every app of
+ *   the origin. Data of older versions (`csvViewer_datasets`) is moved on the first start and the key is removed.
+ * - When ENABLED: every `dataSets` change is saved; on boot the files are restored after the first paint. When the
+ *   browser refuses to save, the older copy is removed and the user is told.
+ * - When DISABLED: the stored data is deleted at once and nothing is saved.
+ * - The `Clear Data` button also removes the stored data.
  *
  * 11. [Async Boot Restore Pipeline — StrictMode-Safe Design]
  * - The restore flow is intentionally self-contained: it does NOT rely on the
  *   separate `'rendering'` phase useEffect for dismissal, because that effect
  *   is triggered by a state change and is subject to StrictMode double-invocation
  *   cancellation races.
- * - `NEEDS_BOOT_RESTORE` is a module-level constant evaluated once at load time.
- * - `isRestoringRef` is initialized to `NEEDS_BOOT_RESTORE` value SYNCHRONOUSLY
+ * - `REMEMBER_ON_BOOT` is a module-level constant evaluated once at load time. Whether anything is stored is known
+ *   only after an asynchronous look: until then the phase is `'restoring'` with no spinner, and the controls wait.
+ * - `isRestoringRef` is initialized to `REMEMBER_ON_BOOT` value SYNCHRONOUSLY
  *   during useRef initialization. This prevents the dataSets persistence useEffect
  *   from firing before the restore effect's first `await` and deleting the
- *   localStorage data it needs to read.
+ *   data it needs to read.
  * - Uses a monotonic `restoreRunIdRef` counter for StrictMode safety: each effect
  *   invocation gets a unique ID; stale runs self-abort at every async checkpoint.
  *
@@ -193,7 +191,7 @@
  *          a rectangular CSV (RFC 4180 friendly).
  *      B2) "Each file separately" → `handleExportAllCSVFiles`
  *          Triggers one browser download per dataset. Each file contains
- *          its own header row + sort+filtered rows. Filenames use
+ *          its own header row (if it has one) + sort+filtered rows. Filenames use
  *          `<original>_exported.csv` via `makeExportFileName`.
  *
  * - All exported CSV content is RFC 4180 encoded via `escapeCSVField`,
@@ -210,7 +208,10 @@
 // @ts-ignore
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ALL_COLUMN_TYPES, detectColumnType, extractNumericValue, isDayFirstColumn, sortRows, type ColumnType } from './columnTypes';
 import { extractValidTableData, maxRowLength } from './csvParser';
+import { createDataStore, indexedDbRecord, type DataSet } from './dataStore';
+import { columnNames, detectHeaderRow, exportHeader, generatedName, renameColumn } from './headerRow';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
 import { DARK_QUERY, DEFAULT_THEME_MODE, SETTINGS_KEY, isDarkTheme, nextThemeMode, themeFromSettings, type ThemeMode } from './theme';
@@ -247,12 +248,8 @@ if (DEBUG_ENABLED) {
 // TYPES
 // ============================================================================
 
-type ColumnType = 'string' | 'number' | 'percent' | 'currency' | 'marketcap';
-
-const ALL_COLUMN_TYPES: ColumnType[] = ['string', 'number', 'percent', 'currency', 'marketcap'];
-
 const COLUMN_TYPE_LABELS: Record<ColumnType, string> = {
-    string: 'ABC', number: '123', percent: '%', currency: '$', marketcap: 'Cap',
+    string: 'ABC', number: '123', percent: '%', currency: '$', marketcap: 'Cap', date: 'Date',
 };
 
 const COLUMN_TYPE_COLORS: Record<ColumnType, string> = {
@@ -261,16 +258,21 @@ const COLUMN_TYPE_COLORS: Record<ColumnType, string> = {
     percent: 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300',
     currency: 'bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300',
     marketcap: 'bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300',
+    date: 'bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300',
 };
 
 const NUMERIC_FILTER_TYPES: Set<ColumnType> = new Set(['number', 'percent', 'currency']);
 
 interface AppSettings {
     theme: ThemeMode;
+    /** Older versions had one switch for all files: `true` from a saved or imported config still means "every file".
+     *  Nothing sets it any more, the checkbox writes `headerByFile` */
     firstRowIsHeader: boolean;
+    /** The user's answer to "is the first row a header", by file name; a file not listed here is detected */
+    headerByFile: Record<string, boolean>;
     mergeFiles: boolean;
     stickyHeaders: boolean;
-    rememberData: boolean; // Persist imported datasets to localStorage across reloads
+    rememberData: boolean; // Persist imported datasets across reloads (dataStore.ts)
     columnCustomNames: Record<number, string>;
     columnTypeOverrides: Record<number, ColumnType>;
     /** Columns anchored by the user: they stay in place and stick to the left edge on horizontal scroll.
@@ -283,8 +285,6 @@ interface AppSettings {
     sortState: SortState;
 }
 
-/** `skippedRows`: rows of the file left out of the table; absent in data remembered before it was counted. */
-interface DataSet { fileName: string; data: string[][]; skippedRows?: number; }
 interface SortState { columnIndex: number | null; direction: 'asc' | 'desc'; }
 
 interface LoadingState {
@@ -294,7 +294,7 @@ interface LoadingState {
      * - 'idle'      : No loading in progress.
      * - 'parsing'   : Reading and parsing CSV files from disk.
      * - 'rendering' : Data committed to state; waiting for browser paint before dismissing spinner.
-     * - 'restoring' : Boot-time async restore from localStorage. The boot-restore useEffect
+     * - 'restoring' : Boot-time async restore; `active` turns on once there is data to load. The boot-restore useEffect
      *                 owns this phase end-to-end and dismisses the spinner itself after painting.
      *                 It never transitions to 'rendering' to avoid StrictMode cancellation races.
      */
@@ -318,20 +318,13 @@ interface FilterExpression { orGroups: FilterCondition[][]; }
 /** localStorage key for persisted app settings (theme, toggles, column overrides, filters, etc.) */
 const LOCALSTORAGE_SETTINGS_KEY = SETTINGS_KEY;
 
-/** localStorage key for persisted dataset content (when rememberData is enabled) */
-const LOCALSTORAGE_DATA_KEY = 'csvViewer_datasets';
-
-/**
- * Maximum allowed size in megabytes for persisted dataset JSON in localStorage.
- * Most browsers allow 5-10MB total for localStorage per origin.
- * We reserve ~1MB for settings and other keys, so data gets the rest.
- * If serialized data exceeds this, the write is silently skipped with a console warning.
- */
-const LOCALSTORAGE_MAX_DATA_MB = 4;
+/** Imported files kept across reloads (when rememberData is enabled) */
+const dataStore = createDataStore(indexedDbRecord(), () => localStorage);
 
 const DEFAULT_SETTINGS: AppSettings = {
     theme: DEFAULT_THEME_MODE,
     firstRowIsHeader: false,
+    headerByFile: {},
     mergeFiles: false,
     stickyHeaders: true,
     rememberData: true,
@@ -346,8 +339,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 const DEFAULT_LOADING_STATE: LoadingState = { active: false, phase: 'idle', current: 0, total: 0, fileName: '' };
 const DEFAULT_SORT_STATE: SortState = { columnIndex: null, direction: 'asc' };
 const EXPENSIVE_TOGGLE_ROW_THRESHOLD = 500;
-const TYPE_DETECTION_SAMPLE_SIZE = 20;
-const LAYOUT_RESTRUCTURING_KEYS: Set<keyof AppSettings> = new Set(['mergeFiles', 'firstRowIsHeader']);
+const LAYOUT_RESTRUCTURING_KEYS: Set<keyof AppSettings> = new Set(['mergeFiles', 'headerByFile']);
 /** Merge view renders every column at a fixed width (Tailwind w-[180px]), so pinned offsets are multiples of it */
 const MERGE_COLUMN_WIDTH = 180;
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -363,27 +355,21 @@ const FILTER_DEBOUNCE_MS = 250;
 // ============================================================================
 
 /**
- * Synchronously determines at module load whether a boot-restore is needed.
+ * Synchronously determines at module load whether remembered files have to be looked for.
  * This value is used to:
- *  1. Pre-activate the restoring spinner in loadingState initializer.
+ *  1. Start in the 'restoring' phase, so the empty state does not flash before the data.
  *  2. Pre-set isRestoringRef to prevent the persist effect from clearing data.
  *  3. Gate the boot-restore useEffect.
  */
-const NEEDS_BOOT_RESTORE: boolean = (() => {
+const REMEMBER_ON_BOOT: boolean = (() => {
     try {
-        let rememberEnabled = DEFAULT_SETTINGS.rememberData;
         const savedSettings = localStorage.getItem(LOCALSTORAGE_SETTINGS_KEY);
-        if (savedSettings) {
-            const parsed = JSON.parse(savedSettings);
-            if (typeof parsed.rememberData === 'boolean') rememberEnabled = parsed.rememberData;
-        }
-        if (!rememberEnabled) return false;
-        const raw = localStorage.getItem(LOCALSTORAGE_DATA_KEY);
-        return raw !== null && raw.length > 10;
-    } catch { return false; }
+        const saved = savedSettings ? JSON.parse(savedSettings)?.rememberData : undefined;
+        return typeof saved === 'boolean' ? saved : DEFAULT_SETTINGS.rememberData;
+    } catch { return DEFAULT_SETTINGS.rememberData; }
 })();
 
-dbg('NEEDS_BOOT_RESTORE =', NEEDS_BOOT_RESTORE);
+dbg('REMEMBER_ON_BOOT =', REMEMBER_ON_BOOT);
 
 // ============================================================================
 // CSV PARSING
@@ -391,83 +377,6 @@ dbg('NEEDS_BOOT_RESTORE =', NEEDS_BOOT_RESTORE);
 
 // `parseCSVText`, `maxRowLength` and `extractValidTableData` live in `csvParser.ts`: this file mounts the app when
 // it is imported, so tests cannot import from it
-
-// ============================================================================
-// COLUMN TYPE DETECTION & VALUE EXTRACTION
-// ============================================================================
-
-const TYPE_PATTERNS: { type: ColumnType; pattern: RegExp }[] = [
-    { type: 'marketcap', pattern: /\$[\d,.]+\s*[KMBT]/i },
-    { type: 'percent', pattern: /^[+-]?[\d,.]+\s*%$/ },
-    { type: 'currency', pattern: /^[+(-]*\$-?[\d,.]+\)?$/ },
-    { type: 'number', pattern: /^[+-]?[\d,]+\.?\d*$/ },
-];
-
-function detectColumnTypeFrom(rows: string[][], colIndex: number, start: number): ColumnType {
-    const samples: string[] = [];
-    for (let i = start; i < rows.length && samples.length < TYPE_DETECTION_SAMPLE_SIZE; i++) {
-        const val = (rows[i][colIndex] || '').trim();
-        if (val !== '' && val !== '--' && val !== 'N/A' && val !== 'n/a') samples.push(val);
-    }
-    if (samples.length === 0) return 'string';
-    const threshold = samples.length * 0.6;
-    for (const { type, pattern } of TYPE_PATTERNS) {
-        if (samples.filter(s => pattern.test(s)).length >= threshold) return type;
-    }
-    return 'string';
-}
-
-// With "1st Row = Header" off, row 0 is the header text and outvotes sparse columns
-// (one value plus "--" everywhere else), so retry without it before giving up
-function detectColumnType(rows: string[][], colIndex: number): ColumnType {
-    const type = detectColumnTypeFrom(rows, colIndex, 0);
-    return type === 'string' && rows.length > 1 ? detectColumnTypeFrom(rows, colIndex, 1) : type;
-}
-
-const SUFFIX_MULTIPLIERS: Record<string, number> = { 'K': 1e3, 'M': 1e6, 'B': 1e9, 'T': 1e12 };
-
-function extractSortValue(cellValue: string, colType: ColumnType): number | string | null {
-    const trimmed = cellValue.trim();
-    if (trimmed === '' || trimmed === '--' || trimmed === 'N/A' || trimmed === 'n/a') return null;
-    switch (colType) {
-        case 'number': { const n = parseFloat(trimmed.replace(/,/g, '')); return isNaN(n) ? null : n; }
-        case 'percent': { const n = parseFloat(trimmed.replace(/%/g, '').replace(/,/g, '')); return isNaN(n) ? null : n; }
-        case 'currency': {
-            let c = trimmed.replace(/[$,\s]/g, '');
-            const neg = /^\(.*\)$/.test(trimmed) || trimmed.includes('-');
-            c = c.replace(/[()+-]/g, '');
-            const n = parseFloat(c); if (isNaN(n)) return null;
-            return neg ? -n : n;
-        }
-        case 'marketcap': {
-            const m = trimmed.match(/\$([\d,.]+)\s*([KMBT])/i);
-            if (m) { const b = parseFloat(m[1].replace(/,/g, '')); return isNaN(b) ? null : b * (SUFFIX_MULTIPLIERS[m[2].toUpperCase()] || 1); }
-            const f = trimmed.match(/\$([\d,.]+)/);
-            if (f) { const n = parseFloat(f[1].replace(/,/g, '')); return isNaN(n) ? null : n; }
-            return null;
-        }
-        default: return trimmed;
-    }
-}
-
-function extractNumericValue(cellValue: string, colType: ColumnType): number | null {
-    const v = extractSortValue(cellValue, colType);
-    if (typeof v === 'number') return v;
-    return null;
-}
-
-function getComparator(colIndex: number, direction: 'asc' | 'desc', colType: ColumnType): (a: string[], b: string[]) => number {
-    const m = direction === 'asc' ? 1 : -1;
-    return (a, b) => {
-        const aV = extractSortValue(a[colIndex] || '', colType);
-        const bV = extractSortValue(b[colIndex] || '', colType);
-        if (aV === null && bV === null) return 0;
-        if (aV === null) return 1;
-        if (bV === null) return -1;
-        if (colType === 'string') return m * naturalCollator.compare(aV as string, bV as string);
-        return m * ((aV as number) - (bV as number));
-    };
-}
 
 // ============================================================================
 // FILTER ENGINE
@@ -613,15 +522,10 @@ function escapeCSVField(field: string): string {
 }
 
 /**
- * Converts headers and rows into a CSV string.
+ * Converts rows into a CSV string; `header` is null when the columns have no names (`exportHeader`).
  */
-function buildCSVString(headers: string[], rows: string[][]): string {
-    const lines: string[] = [];
-    lines.push(buildCSVLine(headers));
-    for (const row of rows) {
-        lines.push(buildCSVLine(row));
-    }
-    return lines.join('\r\n');
+function buildCSVString(header: string[] | null, rows: string[][]): string {
+    return buildCSVStringFromRows(header ? [header, ...rows] : rows);
 }
 
 /**
@@ -654,13 +558,9 @@ function makeExportFileName(originalName: string): string {
 }
 
 // ============================================================================
-// DATA PERSISTENCE HELPERS
+// SETTINGS HELPERS
 // ============================================================================
 
-/**
- * Attempts to save datasets to localStorage.
- * Returns true if successful, false if data exceeds size limit or write fails.
- */
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 const columnIndexes = (v: unknown): number[] => (Array.isArray(v)
@@ -682,10 +582,14 @@ function sanitizeSettings(raw: unknown): AppSettings {
     return {
         theme: themeFromSettings(s),
         firstRowIsHeader: bool('firstRowIsHeader'),
+        headerByFile: isPlainObject(s.headerByFile)
+            ? Object.fromEntries(Object.entries(s.headerByFile).filter(([, v]) => typeof v === 'boolean')) as Record<string, boolean>
+            : {},
         mergeFiles: bool('mergeFiles'),
         stickyHeaders: bool('stickyHeaders'),
         rememberData: bool('rememberData'),
-        columnCustomNames: strings(s.columnCustomNames),
+        // older versions stored the shown "Col 1" when the name editor was closed without a change: not a name
+        columnCustomNames: Object.fromEntries(Object.entries(strings(s.columnCustomNames)).filter(([k, name]) => name !== generatedName(Number(k)))),
         columnTypeOverrides: types as Record<number, ColumnType>,
         pinnedColumns: columnIndexes(s.pinnedColumns),
         pinnedColumnsByFile: isPlainObject(s.pinnedColumnsByFile)
@@ -697,55 +601,6 @@ function sanitizeSettings(raw: unknown): AppSettings {
             direction: sort.direction === 'desc' ? 'desc' : 'asc',
         },
     };
-}
-
-function persistDataSets(dataSets: DataSet[]): boolean {
-    try {
-        const json = JSON.stringify(dataSets);
-        const sizeMB = new Blob([json]).size / (1024 * 1024);
-        if (sizeMB > LOCALSTORAGE_MAX_DATA_MB) {
-            console.warn(
-                `[RememberData] Dataset size (${sizeMB.toFixed(2)}MB) exceeds limit (${LOCALSTORAGE_MAX_DATA_MB}MB). ` +
-                `Data will NOT be persisted. Consider clearing old data or disabling Remember Data.`
-            );
-            clearPersistedDataSets();
-            return false;
-        }
-        localStorage.setItem(LOCALSTORAGE_DATA_KEY, json);
-        return true;
-    } catch (err) {
-        console.warn('[RememberData] Failed to persist datasets to localStorage:', err);
-        clearPersistedDataSets();
-        return false;
-    }
-}
-
-/**
- * Loads persisted datasets from localStorage.
- * Returns the parsed array or null if nothing stored / parse fails.
- */
-function loadPersistedDataSets(): DataSet[] | null {
-    try {
-        const raw = localStorage.getItem(LOCALSTORAGE_DATA_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        // A damaged or foreign record (e.g. {"dataSets": "x"}) must not reach the table code: check the DataSet shape
-        const valid = Array.isArray(parsed) && parsed.length > 0 && parsed.every((d: any) =>
-            d && typeof d.fileName === 'string' && Array.isArray(d.data) && d.data.every((row: unknown) => Array.isArray(row)));
-        if (valid) return parsed as DataSet[];
-        if (parsed !== null) console.warn('[RememberData] Ignoring persisted datasets with an unexpected shape');
-        return null;
-    } catch (err) {
-        console.warn('[RememberData] Failed to load persisted datasets:', err);
-        return null;
-    }
-}
-
-/**
- * Removes persisted datasets from localStorage.
- */
-function clearPersistedDataSets(): void {
-    try { localStorage.removeItem(LOCALSTORAGE_DATA_KEY); } catch { /* ignore */ }
 }
 
 // ============================================================================
@@ -1019,21 +874,22 @@ const App: React.FC = () => {
 
     /**
      * Loading state initializer:
-     * If NEEDS_BOOT_RESTORE is true, we pre-activate the spinner synchronously
-     * during useState initialization so the very first render already shows
-     * the spinner overlay — no flash of empty content.
+     * If REMEMBER_ON_BOOT is true, the very first render is already in the
+     * 'restoring' phase — no flash of empty content. The spinner itself comes
+     * only when there is data to load.
      */
     const [loadingState, setLoadingState] = useState<LoadingState>(() => {
-        if (NEEDS_BOOT_RESTORE) {
-            dbg('Init loadingState — pre-activating restoring spinner');
-            return { active: true, phase: 'restoring', current: 0, total: 0, fileName: '' };
-        }
+        if (REMEMBER_ON_BOOT) return { ...DEFAULT_LOADING_STATE, phase: 'restoring' };
         return DEFAULT_LOADING_STATE;
     });
+    /** Files must not be added or cleared while something is loading, the look for remembered files included */
+    const busy = loadingState.active || loadingState.phase === 'restoring';
 
     const [sortState, setSortState] = useState<SortState>(() => settings.sortState || DEFAULT_SORT_STATE);
     const [editingHeaderKey, setEditingHeaderKey] = useState<string | null>(null);
     const [editHeaderValue, setEditHeaderValue] = useState<string>('');
+    /** the name the editor was opened with: closing it with the same text stores nothing */
+    const shownNameRef = useRef<string>('');
 
     /**
      * Column filters state — initialized from persisted settings.
@@ -1059,14 +915,14 @@ const App: React.FC = () => {
 
     /**
      * Flag set during the boot-restore cycle to suppress the dataSets persistence
-     * useEffect from firing and deleting the localStorage data before it's been read.
+     * useEffect from firing and deleting the stored data before it's been read.
      *
-     * CRITICAL: initialized to `NEEDS_BOOT_RESTORE` (true when restore is needed).
+     * CRITICAL: initialized to `REMEMBER_ON_BOOT` (true when restore is needed).
      * This prevents the persist effect from running on the very first render
      * (before the boot-restore effect has even had a chance to fire) and
-     * clearing the localStorage data.
+     * clearing the stored data.
      */
-    const isRestoringRef = useRef<boolean>(NEEDS_BOOT_RESTORE);
+    const isRestoringRef = useRef<boolean>(REMEMBER_ON_BOOT);
 
     /** Monotonically increasing counter for StrictMode-safe boot-restore. */
     const restoreRunIdRef = useRef<number>(0);
@@ -1080,13 +936,13 @@ const App: React.FC = () => {
     // -------------------------------------------------------------------------
     useEffect(() => {
         dbg('BootRestore effect fired', {
-            NEEDS_BOOT_RESTORE,
+            REMEMBER_ON_BOOT,
             rememberData: rememberDataRef.current,
             isRestoringRef: isRestoringRef.current,
         });
 
-        if (!NEEDS_BOOT_RESTORE) {
-            dbg('BootRestore — NEEDS_BOOT_RESTORE is false, skipping');
+        if (!REMEMBER_ON_BOOT) {
+            dbg('BootRestore — REMEMBER_ON_BOOT is false, skipping');
             return;
         }
 
@@ -1101,7 +957,15 @@ const App: React.FC = () => {
         };
 
         const restore = async () => {
-            dbg(`BootRestore #${myRunId} step 1 — ensuring restoring spinner`);
+            dbg(`BootRestore #${myRunId} step 1 — looking for remembered data`);
+            const found = await dataStore.hasData();
+            if (isStale()) return;
+            if (!found) {
+                dbg(`BootRestore #${myRunId} — nothing remembered`);
+                setLoadingState(DEFAULT_LOADING_STATE);
+                isRestoringRef.current = false;
+                return;
+            }
             setLoadingState({ active: true, phase: 'restoring', current: 0, total: 0, fileName: '' });
 
             dbg(`BootRestore #${myRunId} step 2 — yieldToMain`);
@@ -1112,8 +976,8 @@ const App: React.FC = () => {
             await waitForPaint(`restore#${myRunId}-spinnerPaint`);
             if (isStale()) return;
 
-            dbg(`BootRestore #${myRunId} step 4 — loadPersistedDataSets`);
-            const restored = loadPersistedDataSets();
+            dbg(`BootRestore #${myRunId} step 4 — dataStore.load`);
+            const restored = await dataStore.load();
             dbg(`BootRestore #${myRunId} step 4 result`, {
                 found: !!restored,
                 count: restored?.length ?? 0,
@@ -1122,7 +986,8 @@ const App: React.FC = () => {
             });
             if (isStale()) return;
 
-            if (!restored || restored.length === 0) {
+            // Remember Data switched off meanwhile: the data was asked to go
+            if (!restored || !rememberDataRef.current) {
                 dbg(`BootRestore #${myRunId} — no valid data, dismissing`);
                 setLoadingState(DEFAULT_LOADING_STATE);
                 isRestoringRef.current = false;
@@ -1238,17 +1103,12 @@ const App: React.FC = () => {
             return;
         }
 
-        if (settings.rememberData) {
-            if (dataSets.length > 0) {
-                dbg('PersistEffect — persisting', dataSets.length, 'datasets');
-                if (!persistDataSets(dataSets)) {
-                    alert(`The data is too large to remember (limit: ${LOCALSTORAGE_MAX_DATA_MB}MB): it will not come back after a reload.`);
-                }
-            } else {
-                dbg('PersistEffect — clearing persisted data (empty datasets)');
-                clearPersistedDataSets();
-            }
-        }
+        if (!settings.rememberData) return;
+        if (dataSets.length === 0) { void dataStore.clear(); return; }
+        dbg('PersistEffect — persisting', dataSets.length, 'datasets');
+        void dataStore.save(dataSets).then(saved => {
+            if (!saved) alert('The browser did not let this app remember the data: it will not come back after a reload.');
+        });
     }, [dataSets, settings.rememberData]);
 
     // --- Paint detection for rendering phase (CSV import & settings toggles ONLY) ---
@@ -1288,20 +1148,9 @@ const App: React.FC = () => {
     const handleToggleRememberData = useCallback((enabled: boolean) => {
         rememberDataRef.current = enabled;
         setSettings(prev => ({ ...prev, rememberData: enabled }));
-        if (enabled) {
-            if (dataSets.length > 0) {
-                const success = persistDataSets(dataSets);
-                if (!success) {
-                    alert(
-                        `Dataset is too large to persist (limit: ${LOCALSTORAGE_MAX_DATA_MB}MB). ` +
-                        `The setting will stay enabled for smaller future imports.`
-                    );
-                }
-            }
-        } else {
-            clearPersistedDataSets();
-        }
-    }, [dataSets]);
+        // switched on: the persist effect saves the files
+        if (!enabled) void dataStore.clear();
+    }, []);
 
     const handleResetSettings = useCallback(async () => {
         if (getTotalRowCount(dataSets) >= EXPENSIVE_TOGGLE_ROW_THRESHOLD) {
@@ -1312,8 +1161,6 @@ const App: React.FC = () => {
         setSettings(DEFAULT_SETTINGS);
         setSortState(DEFAULT_SORT_STATE);
         setColumnFilters({});
-        if (DEFAULT_SETTINGS.rememberData && dataSets.length > 0) persistDataSets(dataSets);
-        else clearPersistedDataSets();
     }, [dataSets]);
 
     const handleExportSettings = () => {
@@ -1343,7 +1190,7 @@ const App: React.FC = () => {
                     setColumnFilters(newSettings.columnFilters || {});
                     setSortState(newSettings.sortState || DEFAULT_SORT_STATE);
 
-                    if (!newSettings.rememberData) clearPersistedDataSets();
+                    if (!newSettings.rememberData) void dataStore.clear();
                 }
             } catch { alert("Invalid JSON format"); }
         };
@@ -1396,20 +1243,17 @@ const App: React.FC = () => {
         setActiveTab(0);
         setSortState(DEFAULT_SORT_STATE);
         setColumnFilters({});
-        clearPersistedDataSets();
+        void dataStore.clear();
     };
 
     const startEditingHeader = (fileIndex: number, colIndex: number, currentValue: string) => {
         setEditingHeaderKey(`${fileIndex}-${colIndex}`);
         setEditHeaderValue(currentValue);
+        shownNameRef.current = currentValue;
     };
     const saveHeaderName = (colIndex: number) => {
-        const name = editHeaderValue.trim();
-        setSettings(prev => {
-            const columnCustomNames = { ...prev.columnCustomNames };
-            if (name) columnCustomNames[colIndex] = name; else delete columnCustomNames[colIndex];
-            return { ...prev, columnCustomNames };
-        });
+        const shown = shownNameRef.current;
+        setSettings(prev => ({ ...prev, columnCustomNames: renameColumn(prev.columnCustomNames, colIndex, shown, editHeaderValue) }));
         setEditingHeaderKey(null);
     };
     const cancelEditingHeader = () => { setEditingHeaderKey(null); setEditHeaderValue(''); };
@@ -1450,43 +1294,42 @@ const App: React.FC = () => {
         });
     }, []);
 
-    const getFileHeadersAndRows = useCallback((fileRawRows: string[][]) => {
-        if (fileRawRows.length === 0) return { headers: [] as string[], rows: [] as string[][] };
-        const totalColumns = fileRawRows[0].length;
-        const fileHeaders = settings.firstRowIsHeader ? fileRawRows[0] : [];
-        const headers = Array.from({ length: totalColumns }, (_, i) =>
-            settings.columnCustomNames[i] || (settings.firstRowIsHeader && fileHeaders[i] ? fileHeaders[i] : `Col ${i + 1}`)
-        );
-        const rows = settings.firstRowIsHeader ? fileRawRows.slice(1) : fileRawRows;
-        return { headers, rows };
-    }, [settings.firstRowIsHeader, settings.columnCustomNames]);
+    /** Per file: is its first row a header. The user's answer wins, then the old switch for all files, then detection */
+    const headerFlags = useMemo(
+        () => dataSets.map(ds => settings.headerByFile[ds.fileName] ?? (settings.firstRowIsHeader || detectHeaderRow(ds.data))),
+        [dataSets, settings.headerByFile, settings.firstRowIsHeader],
+    );
+    /** The checkbox speaks for what is on screen: the open tab, or every file in merge view */
+    const headerChecked = settings.mergeFiles ? headerFlags.length > 0 && headerFlags.every(Boolean) : headerFlags[activeTab] ?? false;
+    const handleToggleHeader = (checked: boolean) => {
+        const shownFiles = settings.mergeFiles ? dataSets : dataSets.slice(activeTab, activeTab + 1);
+        const answers = Object.fromEntries(shownFiles.map(ds => [ds.fileName, checked]));
+        return updateSettingWithSpinner('headerByFile', { ...settings.headerByFile, ...answers });
+    };
 
-    const getColumnType = useCallback((colIndex: number, dataRows: string[][]): ColumnType => {
-        return settings.columnTypeOverrides[colIndex] || detectColumnType(dataRows, colIndex);
-    }, [settings.columnTypeOverrides]);
+    /** One file as shown and exported: names, rows with filters and sort applied, column types */
+    const getFileView = useCallback((fileIndex: number) => {
+        const allRows = dataSets[fileIndex]?.data ?? [];
+        const hasHeader = headerFlags[fileIndex] ?? false;
+        const dataRows = hasHeader ? allRows.slice(1) : allRows;
+        const getColType = (i: number): ColumnType => settings.columnTypeOverrides[i] || detectColumnType(dataRows, i);
+        let rows = applyFilters(dataRows, columnFilters, getColType);
+        if (sortState.columnIndex !== null) {
+            const type = getColType(sortState.columnIndex);
+            rows = sortRows(rows, sortState.columnIndex, sortState.direction, type, type === 'date' && isDayFirstColumn(dataRows, sortState.columnIndex));
+        }
+        return {
+            headers: columnNames(allRows, hasHeader, settings.columnCustomNames),
+            exportedHeader: exportHeader(allRows, hasHeader, settings.columnCustomNames),
+            rows,
+            totalBeforeFilter: dataRows.length,
+            getColType,
+        };
+    }, [dataSets, headerFlags, settings.columnTypeOverrides, settings.columnCustomNames, columnFilters, sortState]);
 
-    const applySortToRows = useCallback((rows: string[][], dataRows: string[][]): string[][] => {
-        if (sortState.columnIndex === null) return rows;
-        const colType = getColumnType(sortState.columnIndex, dataRows);
-        return [...rows].sort(getComparator(sortState.columnIndex, sortState.direction, colType));
-    }, [sortState, getColumnType]);
+    const isolatedTable = useMemo(() => getFileView(activeTab), [getFileView, activeTab]);
 
-    const activeData = dataSets[activeTab]?.data || [];
-
-    const isolatedTable = useMemo(() => {
-        const { headers, rows } = getFileHeadersAndRows(activeData);
-        const dataRows = settings.firstRowIsHeader ? activeData.slice(1) : activeData;
-        const getColType = (i: number) => getColumnType(i, dataRows);
-        const filtered = applyFilters(rows, columnFilters, getColType);
-        const sorted = applySortToRows(filtered, dataRows);
-        return { headers, rows: sorted, totalBeforeFilter: rows.length };
-    }, [activeData, getFileHeadersAndRows, applySortToRows, columnFilters, getColumnType, settings.firstRowIsHeader]);
-
-    const activeColumnTypes = useMemo((): ColumnType[] => {
-        const dataRows = settings.firstRowIsHeader ? activeData.slice(1) : activeData;
-        if (dataRows.length === 0) return [];
-        return Array.from({ length: dataRows[0]?.length || 0 }, (_, i) => getColumnType(i, dataRows));
-    }, [activeData, settings.firstRowIsHeader, getColumnType]);
+    const activeColumnTypes = useMemo((): ColumnType[] => isolatedTable.headers.map((_, i) => isolatedTable.getColType(i)), [isolatedTable]);
 
     const hasActiveFilters = Object.keys(columnFilters).length > 0;
 
@@ -1530,7 +1373,7 @@ const App: React.FC = () => {
      */
     const handleExportTabCSV = useCallback(() => {
         if (dataSets.length === 0) return;
-        const csvContent = buildCSVString(isolatedTable.headers, isolatedTable.rows);
+        const csvContent = buildCSVString(isolatedTable.exportedHeader, isolatedTable.rows);
         const originalName = dataSets[activeTab]?.fileName || 'exported_data.csv';
         const exportName = makeExportFileName(originalName);
         downloadFile(csvContent, exportName);
@@ -1539,41 +1382,27 @@ const App: React.FC = () => {
     /**
      * Merge View — single combined CSV export.
      * Each dataset block is preceded by a single `FILE: <filename>` separator row,
-     * followed by that file's column headers and visible (sorted + filtered) rows.
+     * followed by that file's column headers (if it has any) and visible (sorted + filtered) rows.
      * All rows are padded to the max column width across all blocks so the output
      * remains a rectangular CSV.
      */
     const handleExportMergedCSV = useCallback(() => {
         if (dataSets.length === 0) return;
 
-        const blocks = dataSets.map(dataset => {
-            const { headers, rows } = getFileHeadersAndRows(dataset.data);
-            const dataRows = settings.firstRowIsHeader ? dataset.data.slice(1) : dataset.data;
-            const getColType = (i: number) => getColumnType(i, dataRows);
-            const filtered = applyFilters(rows, columnFilters, getColType);
-            const sorted = applySortToRows(filtered, dataRows);
-            return { fileName: dataset.fileName, headers, rows: sorted };
-        });
+        const blocks = dataSets.map((dataset, index) => ({ fileName: dataset.fileName, ...getFileView(index) }));
 
         const maxCols = blocks.reduce((max, block) => Math.max(max, block.headers.length, maxRowLength(block.rows)), 1);
 
         const mergedRows: string[][] = [];
         for (const block of blocks) {
             mergedRows.push(padCSVRow([`FILE: ${block.fileName}`], maxCols));
-            if (block.headers.length > 0) mergedRows.push(padCSVRow(block.headers, maxCols));
+            if (block.exportedHeader) mergedRows.push(padCSVRow(block.exportedHeader, maxCols));
             for (const row of block.rows) mergedRows.push(padCSVRow(row, maxCols));
         }
 
         const csvContent = buildCSVStringFromRows(mergedRows);
         downloadFile(csvContent, 'merged_exported.csv');
-    }, [
-        dataSets,
-        settings.firstRowIsHeader,
-        getFileHeadersAndRows,
-        getColumnType,
-        columnFilters,
-        applySortToRows,
-    ]);
+    }, [dataSets, getFileView]);
 
     /**
      * Merge View — exports each dataset as its own SEPARATE CSV file.
@@ -1584,25 +1413,13 @@ const App: React.FC = () => {
         if (dataSets.length === 0) return;
 
         dataSets.forEach((dataset, index) => {
-            const { headers, rows } = getFileHeadersAndRows(dataset.data);
-            const dataRows = settings.firstRowIsHeader ? dataset.data.slice(1) : dataset.data;
-            const getColType = (i: number) => getColumnType(i, dataRows);
-            const filtered = applyFilters(rows, columnFilters, getColType);
-            const sorted = applySortToRows(filtered, dataRows);
-
-            const csvContent = buildCSVString(headers, sorted);
+            const { exportedHeader, rows } = getFileView(index);
+            const csvContent = buildCSVString(exportedHeader, rows);
             const exportName = makeExportFileName(dataset.fileName);
             // browsers drop downloads started in the same tick: space them out
             setTimeout(() => downloadFile(csvContent, exportName), index * 300);
         });
-    }, [
-        dataSets,
-        settings.firstRowIsHeader,
-        getFileHeadersAndRows,
-        getColumnType,
-        columnFilters,
-        applySortToRows,
-    ]);
+    }, [dataSets, getFileView]);
 
     return (
         <>
@@ -1622,8 +1439,8 @@ const App: React.FC = () => {
                             <input type="checkbox" checked={settings.mergeFiles} onChange={e => updateSettingWithSpinner('mergeFiles', e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500 bg-slate-100 border-slate-300" />
                             <span className="font-semibold text-blue-600 dark:text-blue-400">Merge Files</span>
                         </label>
-                        <label className="flex items-center gap-2 cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
-                            <input type="checkbox" checked={settings.firstRowIsHeader} onChange={e => updateSettingWithSpinner('firstRowIsHeader', e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500 bg-slate-100 border-slate-300" />
+                        <label title={`Found by itself for each file, change it here if it is wrong: ${settings.mergeFiles ? 'all files' : 'the open file'}`} className="flex items-center gap-2 cursor-help bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                            <input type="checkbox" checked={headerChecked} disabled={dataSets.length === 0} onChange={e => handleToggleHeader(e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500 bg-slate-100 border-slate-300" />
                             <span className="font-medium">1st Row = Header</span>
                         </label>
                         <label className="flex items-center gap-2 cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
@@ -1640,14 +1457,14 @@ const App: React.FC = () => {
                     <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm shrink-0">
                         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
                             {/* Import and Export as icons, the words in the tooltip (pattern export-import-icons) */}
-                            <IconButton name="import-csv" onClick={handleTriggerFileInput} disabled={loadingState.active} title="Import: CSV files to view and clean (one or more)"><ImportIcon /></IconButton>
+                            <IconButton name="import-csv" onClick={handleTriggerFileInput} disabled={busy} title="Import: CSV files to view and clean (one or more)"><ImportIcon /></IconButton>
                             {dataSets.length > 0 && (
                                 <>
                                     {settings.mergeFiles ? (
                                         <MenuButton
                                             name="export-csv"
                                             icon={<ExportIcon />}
-                                            disabled={loadingState.active}
+                                            disabled={busy}
                                             title="Export: all visible data as CSV, one merged file or each file separately"
                                             items={[
                                                 { key: 'merged', label: 'One merged CSV', hint: 'All visible data as ONE merged CSV file (filename separator rows between blocks)' },
@@ -1656,11 +1473,11 @@ const App: React.FC = () => {
                                             onPick={key => (key === 'merged' ? handleExportMergedCSV() : handleExportAllCSVFiles())}
                                         />
                                     ) : (
-                                        <IconButton name="export-csv" onClick={handleExportTabCSV} disabled={loadingState.active} title="Export: current tab as CSV with sort & filters applied"><ExportIcon /></IconButton>
+                                        <IconButton name="export-csv" onClick={handleExportTabCSV} disabled={busy} title="Export: current tab as CSV with sort & filters applied"><ExportIcon /></IconButton>
                                     )}
                                     <button
                                         onClick={handleClearData}
-                                        disabled={loadingState.active}
+                                        disabled={busy}
                                         className="text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-900/50 disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 rounded-lg font-semibold transition-colors"
                                     >
                                         Clear Data
@@ -1678,7 +1495,7 @@ const App: React.FC = () => {
                         </div>
                     </div>
 
-                    {dataSets.length === 0 && !loadingState.active ? (
+                    {dataSets.length === 0 && !busy ? (
                         <div onClick={handleTriggerFileInput} className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50/50 dark:bg-slate-900/50 cursor-pointer group hover:border-blue-500 dark:hover:border-blue-400 hover:bg-blue-50/20 dark:hover:bg-blue-950/10 transition-all duration-200">
                             <svg className="w-16 h-16 mb-4 opacity-50 group-hover:opacity-80 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-all duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
                             <p className="text-lg font-medium group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">No CSV files loaded</p>
@@ -1705,18 +1522,14 @@ const App: React.FC = () => {
                                 {settings.mergeFiles ? (
                                     <div className="space-y-12 bg-slate-50/30 dark:bg-slate-900/10 w-max min-w-full">
                                         {dataSets.map((dataset, fileIdx) => {
-                                            const { headers, rows } = getFileHeadersAndRows(dataset.data);
-                                            const dataRows = settings.firstRowIsHeader ? dataset.data.slice(1) : dataset.data;
-                                            const getColType = (i: number) => getColumnType(i, dataRows);
-                                            const filtered = applyFilters(rows, columnFilters, getColType);
-                                            const sorted = applySortToRows(filtered, dataRows);
+                                            const { headers, rows, totalBeforeFilter, getColType } = getFileView(fileIdx);
                                             return (
                                                 <div key={fileIdx} className="relative border-b border-slate-200 dark:border-slate-800 last:border-none bg-white dark:bg-slate-950 flex flex-col w-full">
                                                     <div className={`${settings.stickyHeaders ? 'sticky top-0 z-30' : ''} bg-white dark:bg-slate-950 flex flex-col -mb-px`}>
                                                         <div className="bg-blue-50 dark:bg-blue-950 border-b border-blue-200 dark:border-blue-900/50 select-none py-1.5 h-8 w-max min-w-full flex items-center justify-between">
                                                             <span className="sticky left-0 px-4 text-xs font-bold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 z-10 py-1">
                                                                 FILE [{fileIdx + 1}/{dataSets.length}]: {dataset.fileName}
-                                                                {hasActiveFilters && <span className="ml-2 text-blue-500">({sorted.length}/{rows.length} rows)</span>}
+                                                                {hasActiveFilters && <span className="ml-2 text-blue-500">({rows.length}/{totalBeforeFilter} rows)</span>}
                                                                 <SkippedRowsNote count={dataset.skippedRows} className="ml-2" />
                                                             </span>
                                                             <span className="sticky right-0 px-4 text-[10px] uppercase tracking-wider font-semibold text-blue-700/50 dark:text-blue-400/50 bg-blue-50 dark:bg-blue-950 z-10 py-1">Merged Block</span>
@@ -1730,14 +1543,14 @@ const App: React.FC = () => {
                                                         </div>
                                                     </div>
                                                     <div className="divide-y divide-slate-200 dark:divide-slate-800 flex flex-col text-sm">
-                                                        {sorted.map((row, ri) => (
+                                                        {rows.map((row, ri) => (
                                                             <div key={ri} className="flex hover:bg-slate-50/50 dark:hover:bg-slate-900/50 transition-colors">
                                                                 {headers.map((_, ci) => (
                                                                     <div key={ci} style={isPinned(ci) ? { left: mergePinOffset(ci) } : undefined} className={`px-4 py-2 shrink-0 w-[180px] text-slate-800 dark:text-slate-300 truncate ${isPinned(ci) ? 'sticky bg-white dark:bg-slate-950 font-medium z-10 border-r border-slate-200 dark:border-slate-800 shadow-2xs' : ''}`}>{row[ci] || ''}</div>
                                                                 ))}
                                                             </div>
                                                         ))}
-                                                        {sorted.length === 0 && <div className="px-4 py-8 text-center text-slate-500 w-full">{hasActiveFilters ? 'No rows match the current filters.' : 'No data rows parsed.'}</div>}
+                                                        {rows.length === 0 && <div className="px-4 py-8 text-center text-slate-500 w-full">{hasActiveFilters ? 'No rows match the current filters.' : 'No data rows parsed.'}</div>}
                                                     </div>
                                                 </div>
                                             );
