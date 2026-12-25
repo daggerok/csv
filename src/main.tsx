@@ -215,6 +215,7 @@ import { decodeText } from './fileText';
 import { columnNames, detectHeaderRow, exportHeader, generatedName, renameColumn } from './headerRow';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
+import { watchScrollFade } from './scroll-fade';
 import { DARK_QUERY, DEFAULT_THEME_MODE, SETTINGS_KEY, isDarkTheme, nextThemeMode, themeFromSettings, type ThemeMode } from './theme';
 import { SkippedRowsNote } from './SkippedRowsNote';
 import { ThemeButton } from './ThemeButton';
@@ -1519,14 +1520,14 @@ const App: React.FC = () => {
                                 </div>
                             )}
                             {!settings.mergeFiles && <SkippedRowsNote count={dataSets[activeTab]?.skippedRows} className="block px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0" />}
-                            <div className="flex-1 overflow-auto table-container relative min-h-0">
+                            <div ref={watchScrollFade} className="flex-1 overflow-auto table-container relative min-h-0">
                                 {settings.mergeFiles ? (
                                     <div className="space-y-12 bg-slate-50/30 dark:bg-slate-900/10 w-max min-w-full">
                                         {dataSets.map((dataset, fileIdx) => {
                                             const { headers, rows, totalBeforeFilter, getColType } = getFileView(fileIdx);
                                             return (
                                                 <div key={fileIdx} className="relative border-b border-slate-200 dark:border-slate-800 last:border-none bg-white dark:bg-slate-950 flex flex-col w-full">
-                                                    <div className={`${settings.stickyHeaders ? 'sticky top-0 z-30' : ''} bg-white dark:bg-slate-950 flex flex-col -mb-px`}>
+                                                    <div data-scroll-head className={`${settings.stickyHeaders ? 'sticky top-0 z-30' : ''} bg-white dark:bg-slate-950 flex flex-col -mb-px`}>
                                                         <div className="bg-blue-50 dark:bg-blue-950 border-b border-blue-200 dark:border-blue-900/50 select-none py-1.5 h-8 w-max min-w-full flex items-center justify-between">
                                                             <span className="sticky left-0 px-4 text-xs font-bold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 z-10 py-1">
                                                                 FILE [{fileIdx + 1}/{dataSets.length}]: {dataset.fileName}
