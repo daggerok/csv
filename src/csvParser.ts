@@ -1,7 +1,31 @@
 // Reads a CSV text and finds the table in it: plain functions, no React (tests: csvParser.test.ts)
 
-/** RFC 4180 split of the whole text into rows: quoted fields may contain commas, "" and newlines. */
-export function parseCSVText(text: string): string[][] {
+const DELIMITER_SAMPLE = 64 * 1024;
+
+/** How many rows of the sample have the most common width of two or more cells. */
+function tableRows(sample: string, delimiter: string): number {
+    const widths = new Map<number, number>();
+    for (const row of parseCSVText(sample, delimiter)) if (row.length >= 2) widths.set(row.length, (widths.get(row.length) ?? 0) + 1);
+    let most = 0;
+    widths.forEach(count => { most = Math.max(most, count); });
+    return most;
+}
+
+/**
+ * Comma, or the semicolon that spreadsheets write where the comma is the decimal mark: the one that makes more rows of
+ * one width. On a tie the semicolon only when every comma of the sample stands between two digits
+ */
+export function detectDelimiter(text: string): ',' | ';' {
+    const sample = text.slice(0, DELIMITER_SAMPLE);
+    const semicolons = tableRows(sample, ';');
+    if (semicolons === 0) return ',';
+    const commas = tableRows(sample, ',');
+    if (semicolons !== commas) return semicolons > commas ? ';' : ',';
+    return /(^|\D),|,(\D|$)/.test(sample) ? ',' : ';';
+}
+
+/** RFC 4180 split of the whole text into rows: quoted fields may contain the delimiter, "" and newlines. */
+export function parseCSVText(text: string, delimiter: string = ','): string[][] {
     const rows: string[][] = [];
     let row: string[] = [];
     let field = '';
@@ -19,7 +43,7 @@ export function parseCSVText(text: string): string[][] {
         // A quote opens a quoted field only as the first character of the field: a bare " inside a value
         // (PIPE 12" STEEL) is text, otherwise the rest of the file is swallowed into one field
         if (char === '"' && field.trim() === '') { inQuotes = true; sawAny = true; field = ''; continue; }
-        if (char === ',') { row.push(field.trim()); field = ''; sawAny = true; continue; }
+        if (char === delimiter) { row.push(field.trim()); field = ''; sawAny = true; continue; }
         if (char === '\r' && text[i + 1] === '\n') continue;
         if (char === '\n' || char === '\r') {
             row.push(field.trim());
@@ -55,7 +79,7 @@ export interface ExtractedTable {
  * drop the row or cut the table. The price: an unquoted sentence with commas right after the table becomes a row
  */
 export function extractValidTableData(rawText: string): ExtractedTable {
-    const parsedLines = parseCSVText(rawText).filter(row => row.some(cell => cell !== ''));
+    const parsedLines = parseCSVText(rawText, detectDelimiter(rawText)).filter(row => row.some(cell => cell !== ''));
     if (parsedLines.length === 0) return { rows: [], skippedRows: 0 };
     const colCounts = new Map<number, number>();
     for (const row of parsedLines) if (row.length >= 2) colCounts.set(row.length, (colCounts.get(row.length) ?? 0) + 1);

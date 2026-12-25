@@ -10,35 +10,27 @@
     "build-github-pages": "npm run build -- --public-url=/csv/",
     "serve": "parcel --no-cache --no-source-maps",
     "build": "parcel build --no-cache --no-source-maps",
-    "test": "npm run build",
-    "dev": "npm run test -- --watchAll"
+    "test": "bun test",
+    "dev": "npm run serve"
   },
   "keywords": [
     "parcel",
-    "sass",
-    "jest"
+    "sass"
   ],
   "author": "Maksim Kostromin / GitHub: daggerok",
   "license": "MIT",
   "dependencies": {
-    "clsx": "2.1.1",
-    "lucide-react": "1.70.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "recharts": "3.10.1",
-    "tailwind-merge": "3.7.0"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@parcel/transformer-sass": "2.16.4",
     "@types/node": "26.6.11",
-    "jest": "30.5.2",
     "parcel": "2.16.4",
     "sass": "1.108.1",
     "@tailwindcss/postcss": "4.3.5",
-    "@types/papaparse": "5.5.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.3.0",
-    "papaparse": "5.7.1",
     "tailwindcss": "4.3.2"
   },
   "postcss": {

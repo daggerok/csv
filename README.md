@@ -9,6 +9,8 @@ exports. Built with **Bun**, **Parcel**, **TypeScript** and **TailwindCSS v4**
 ### 1. Heuristic CSV Parsing Algorithm
 Brokerage firms and financial reports typically contain messy headers, account preambles, and legal footers that
 break standard SQL or naive CSV parsers. This application uses a custom heuristic processor:
+* **Encoding and Delimiter:** UTF-8, UTF-16 with a byte order mark, else Windows-1252; comma or semicolon, by which
+  one makes a table. A decimal comma (`1,50`, `1.234,56`) sorts as a decimal
 * **Token Isolation:** Parses fields respecting double quotes, escaped quotes (`""`) and newlines inside quotes
 * **Density Metrics:** Picks the most common column count across all rows (the larger one on a tie)
 * **Contiguous Block Extraction:** A block starts at a row of that width (Fidelity data rows carry one extra trailing
@@ -74,6 +76,8 @@ Ensure you have [Bun](https://bun.sh/) installed locally on your development mac
    bun run serve
    ```
 
+   `bun run dev` does the same, `bun test` runs the tests
+
 4. Upgrade all ecosystem packages to their latest absolute versions:
    ```bash
    bunx npm-check-updates -u
@@ -120,14 +124,13 @@ Custom names, type overrides, filters and sort are keyed by column index only, s
 one file applies to column 0 of every file. Fix: key them by file (or schema) plus column index, as pinned columns
 already are
 
-### Unused and vulnerable dependencies
-`clsx`, `lucide-react`, `recharts`, `tailwind-merge`, `papaparse` and `@types/papaparse` are declared but never
-imported. `bun audit` reports 33 vulnerabilities, all in dev tooling (`pm2`, Parcel, Jest), the production graph is
-clean. Fix: drop unused packages, drop or upgrade `pm2`
+### Vulnerable dependencies
+On 2026-12-24 `bun audit` reports 4 vulnerabilities (2 high, 2 moderate), in build tooling: both high ones are
+`browserslist` through Parcel. `bun audit --prod` reports none. Fix: wait for Parcel to move to a fixed version
 
 ### Few tests
-`bun test` covers the theme, the table extraction, column types and sorting, the header row and the remembered data,
-and runs in CI; `bun run test` is still only the build. Fix: unit tests for the filter grammar and the export files
+`bun test` covers the theme, the table extraction, column types and sorting, the header row and the remembered data, the delimiter and the file encoding,
+and runs in CI. Fix: unit tests for the filter grammar and the export files
 
 ### Accessibility and error reporting
 The empty-state upload area is a clickable `<div>` (not reachable by keyboard), per-file import errors only go to

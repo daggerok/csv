@@ -87,11 +87,47 @@ const isDate = (cell: string): boolean => parseDate(cell) !== null || parseDate(
 // Detection
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Amounts
+// ---------------------------------------------------------------------------
+
+const SUFFIX_MULTIPLIERS: Record<string, number> = { 'K': 1e3, 'M': 1e6, 'B': 1e9, 'T': 1e12 };
+
+/** The whole value, nothing around it: sign, $, digits (or .5), K/M/B/T or the word, %. */
+const AMOUNT = /^([+-])?\s*(\$)?\s*([+-])?\s*(\d[\d.,]*|\.\d+)\s*(thousand|million|billion|trillion|[mbt]n|[kmbt])?\s*(%)?$/i;
+
+interface Amount { value: number; dollar: boolean; suffix: boolean; percent: boolean; }
+
+/** 1,234.56 and 1,500 group thousands; 1,50 and 1.234,56 end in a decimal comma (never three digits after it). */
+function toNumber(digits: string): number {
+    const decimalComma = /^\d+,(\d{1,2}|\d{4,})$/.test(digits) || /^\d{1,3}(\.\d{3})+,\d+$/.test(digits);
+    return Number(decimalComma ? digits.replace(/\./g, '').replace(',', '.') : digits.replace(/,/g, ''));
+}
+
+/** Null when the cell is not one amount. (5.00), -$5 and $-5 are negative. */
+export function parseAmount(cell: string): Amount | null {
+    let text = cell.trim();
+    const bracketed = text.match(/^([+-])?\s*(\$)?\s*\((.*)\)\s*(%)?$/);
+    if (bracketed) text = `${bracketed[2] ?? ''}${bracketed[3].trim()}${bracketed[4] ?? ''}`;
+    const m = text.match(AMOUNT);
+    if (!m) return null;
+    const number = toNumber(m[4]);
+    if (isNaN(number)) return null;
+    const negative = Boolean(bracketed) || m[1] === '-' || m[3] === '-';
+    const multiplier = m[5] ? SUFFIX_MULTIPLIERS[m[5][0].toUpperCase()] : 1;
+    return { value: (negative ? -number : number) * multiplier, dollar: Boolean(m[2]), suffix: Boolean(m[5]), percent: Boolean(m[6]) };
+}
+
+const amountIs = (cell: string, fits: (a: Amount) => boolean): boolean => {
+    const amount = parseAmount(cell);
+    return amount !== null && fits(amount);
+};
+
 const TYPE_TESTS: { type: ColumnType; test: (cell: string) => boolean }[] = [
-    { type: 'marketcap', test: s => /\$[\d,.]+\s*[KMBT]/i.test(s) },
-    { type: 'percent', test: s => /^[+-]?[\d,.]+\s*%$/.test(s) },
-    { type: 'currency', test: s => /^[+(-]*\$-?[\d,.]+\)?$/.test(s) },
-    { type: 'number', test: s => /^[+-]?[\d,]+\.?\d*$/.test(s) },
+    { type: 'marketcap', test: s => amountIs(s, a => a.dollar && a.suffix && !a.percent) },
+    { type: 'percent', test: s => amountIs(s, a => a.percent && !a.dollar && !a.suffix) },
+    { type: 'currency', test: s => amountIs(s, a => a.dollar && !a.suffix && !a.percent) },
+    { type: 'number', test: s => amountIs(s, a => !a.dollar && !a.suffix && !a.percent) },
     { type: 'date', test: isDate },
 ];
 
@@ -121,28 +157,23 @@ export function detectColumnType(rows: readonly string[][], colIndex: number): C
 // Values and sorting
 // ---------------------------------------------------------------------------
 
-const SUFFIX_MULTIPLIERS: Record<string, number> = { 'K': 1e3, 'M': 1e6, 'B': 1e9, 'T': 1e12 };
+/** A cell of an amount column; text around the number (12 shares, $5.00 each) still sorts by the number. */
+function amountValue(cell: string): number | null {
+    const amount = parseAmount(cell);
+    if (amount) return amount.value;
+    const negative = /^[\s$+]*[-(]/.test(cell);
+    const loose = parseFloat(cell.replace(/[$,()\s+-]/g, ''));
+    return isNaN(loose) ? null : negative ? -loose : loose;
+}
 
 export function extractSortValue(cellValue: string, colType: ColumnType, dayFirst: boolean = false): number | string | null {
     const trimmed = cellValue.trim();
     if (isBlank(trimmed)) return null;
     switch (colType) {
-        case 'number': { const n = parseFloat(trimmed.replace(/,/g, '')); return isNaN(n) ? null : n; }
-        case 'percent': { const n = parseFloat(trimmed.replace(/%/g, '').replace(/,/g, '')); return isNaN(n) ? null : n; }
-        case 'currency': {
-            let c = trimmed.replace(/[$,\s]/g, '');
-            const neg = /^\(.*\)$/.test(trimmed) || trimmed.includes('-');
-            c = c.replace(/[()+-]/g, '');
-            const n = parseFloat(c); if (isNaN(n)) return null;
-            return neg ? -n : n;
-        }
-        case 'marketcap': {
-            const m = trimmed.match(/\$([\d,.]+)\s*([KMBT])/i);
-            if (m) { const b = parseFloat(m[1].replace(/,/g, '')); return isNaN(b) ? null : b * (SUFFIX_MULTIPLIERS[m[2].toUpperCase()] || 1); }
-            const f = trimmed.match(/\$([\d,.]+)/);
-            if (f) { const n = parseFloat(f[1].replace(/,/g, '')); return isNaN(n) ? null : n; }
-            return null;
-        }
+        case 'number':
+        case 'percent':
+        case 'currency':
+        case 'marketcap': return amountValue(trimmed);
         case 'date': return parseDate(trimmed, dayFirst);
         default: return trimmed;
     }

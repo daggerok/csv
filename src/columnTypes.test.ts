@@ -72,3 +72,28 @@ describe('other types stay as they were', () => {
         expect(rows.map(r => r[1])).toEqual(['a', 'b', 'c']);
     });
 });
+
+describe('signed amounts', () => {
+    const sorted = (values: string[], type: ColumnType) => sortRows(values.map(v => [v]), 0, 'asc', type).map(r => r[0]);
+
+    test('minus and brackets sort below zero in every amount type', () => {
+        expect(sorted(['$1.2M', '-$5.0M', '($2.0M)'], 'marketcap')).toEqual(['-$5.0M', '($2.0M)', '$1.2M']);
+        expect(sorted(['1.0%', '(2.0%)', '-3%'], 'percent')).toEqual(['-3%', '(2.0%)', '1.0%']);
+        expect(sorted(['1', '(5.00)', '.5'], 'number')).toEqual(['(5.00)', '.5', '1']);
+        expect(sorted(['$1', '-$5.00', '($2)', '$-3'], 'currency')).toEqual(['-$5.00', '$-3', '($2)', '$1']);
+    });
+
+    test('brackets and a leading dot are detected', () => {
+        expect(detectColumnType([['(2.0%)'], ['(1.0%)']], 0)).toBe('percent');
+        expect(detectColumnType([['(5.00)'], ['.5']], 0)).toBe('number');
+    });
+
+    test('a sentence with an amount is text, not a market cap', () => {
+        expect(detectColumnType([['Transfer $5.00 to Demo'], ['Transfer $7.00 to Demo']], 0)).toBe('string');
+    });
+
+    test('a decimal comma is not a thousands separator', () => {
+        expect(sorted(['10,25', '2,5', '1.234,56'], 'number')).toEqual(['2,5', '10,25', '1.234,56']);
+        expect(sorted(['1,500', '900'], 'number')).toEqual(['900', '1,500']);
+    });
+});
