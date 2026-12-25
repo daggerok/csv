@@ -14,6 +14,8 @@ break standard SQL or naive CSV parsers. This application uses a custom heuristi
 * **Contiguous Block Extraction:** A block starts at a row of that width (Fidelity data rows carry one extra trailing
   comma) and ends at a row of one cell, such as a title or a quoted disclaimer. The longest block is the table. Rows
   with missing or extra cells stay in it, padded with empty cells
+* **Header Row:** Found for each file by itself: names above values, or text that does not come again below. The
+  "1st Row = Header" checkbox shows the answer for the open file (all files in merge view) and corrects it
 * **Nothing Dropped Silently:** When rows of the file are not in the table, their number is shown above it
 
 ### 2. Tailored UI/UX Enhancements
@@ -21,18 +23,23 @@ break standard SQL or naive CSV parsers. This application uses a custom heuristi
   comes before `file10.csv`)
 * **Import:** Click the empty-state placeholder or the Import icon (a tray with the arrow up) to open the file picker;
   Export is the same tray with the arrow down, hover an icon to see what it does
-* **Column Types:** Each column is detected as text, number, percent, currency or market cap; the badge in the header
-  shows the type and cycles it on click. Sorting and numeric filters follow the type
+* **Column Types:** Each column is detected as text, number, percent, currency, market cap or date; the badge in the
+  header shows the type and cycles it on click. Sorting and numeric filters follow the type
+* **Dates:** `12/30/2025`, `2025-12-30`, `Dec-30-2025` and `30 Dec 2025` sort by time. A column is read day first when
+  one of its rows cannot be month first (`30/12/2025`); filters treat a date as text
 * **Sticky Layout:** Sticky table headers, plus pinned columns: the anchor button in a column header keeps that column
   at the left edge on horizontal scroll. Pins are per file in tabs and shared in merge view
 * **Merge View and Export:** Show all files as stacked blocks, export the active tab, one merged CSV or every file
-  separately, with sort and filters applied (in merge view the Export icon opens a menu with the two ways)
+  separately, with sort and filters applied (in merge view the Export icon opens a menu with the two ways).
+  Names like `Col 1`, shown for columns without a name, are not exported
 
 ### 3. State Persistence & StrictMode Safety
 * Features **Synchronous Lazy State Initialization** from `localStorage` to avoid multi-effect race conditions and
   theme flickering often triggered by double-rendering in `React.StrictMode` environments during development
 * Dark mode via the TailwindCSS v4 `dark` class kept in sync on the document root
 * **Export/Import app configuration** as a JSON file
+* Remembered files are in IndexedDB (database `csvViewer`), not in `localStorage`: its few MB are shared by every app
+  on the same domain. Data kept there by older versions is moved on the first start
 
 ---
 
@@ -88,7 +95,7 @@ architecture or local offline workspace.
 
 This application executes entirely client-side inside your web browser. No financial data, statements, ledger indices,
 or CSV filenames are transmitted to external cloud systems, tracking networks, or third-party servers. With
-**Remember Data** on (the default), imported files are kept in this browser's `localStorage` until you turn it off or
+**Remember Data** on (the default), imported files are kept in this browser's IndexedDB until you turn it off or
 click Clear Data
 
 ## ⚠️ Known Issues
@@ -105,7 +112,7 @@ Fix: trim only unquoted fields and add parser fixtures (embedded quotes, whitesp
 missing columns, Fidelity preambles and footers)
 
 ### Financial data is remembered by default
-`rememberData` defaults to `true`, so imported datasets stay in `localStorage` on shared or managed machines. Fix:
+`rememberData` defaults to `true`, so imported datasets stay in the browser on shared or managed machines. Fix:
 default to `false`, word the toggle as "Store imported data in this browser"
 
 ### Column settings are shared by index across files
@@ -119,10 +126,10 @@ imported. `bun audit` reports 33 vulnerabilities, all in dev tooling (`pm2`, Par
 clean. Fix: drop unused packages, drop or upgrade `pm2`
 
 ### Few tests
-`bun test` covers the theme and the table extraction and runs in CI, `bun run test` is still only the build. Fix:
-unit tests for the filter grammar, type detection and export
+`bun test` covers the theme, the table extraction, column types and sorting, the header row and the remembered data,
+and runs in CI; `bun run test` is still only the build. Fix: unit tests for the filter grammar and the export files
 
 ### Accessibility and error reporting
 The empty-state upload area is a clickable `<div>` (not reachable by keyboard), per-file import errors only go to
-`console.error`, and invalid JSON or oversized data is reported with `alert()`. Fix: a real `<button>` or labeled
+`console.error`, and invalid JSON or data the browser refuses to keep is reported with `alert()`. Fix: a real `<button>` or labeled
 control, inline non-blocking notifications with per-file import warnings
