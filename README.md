@@ -129,8 +129,8 @@ On 2026-12-24 `bun audit` reports 4 vulnerabilities (2 high, 2 moderate), in bui
 `browserslist` through Parcel. `bun audit --prod` reports none. Fix: wait for Parcel to move to a fixed version
 
 ### Few tests
-`bun test` covers the theme, the table extraction, column types and sorting, the header row and the remembered data, the delimiter and the file encoding,
-and runs in CI. Fix: unit tests for the filter grammar and the export files
+`bun test` covers the theme, the table extraction, column types and sorting, the header row and the remembered data,
+the delimiter and the file encoding, and runs in CI. Fix: unit tests for the filter grammar and the export files
 
 ### Accessibility and error reporting
 The empty-state upload area is a clickable `<div>` (not reachable by keyboard), per-file import errors only go to
