@@ -27,6 +27,8 @@ break standard SQL or naive CSV parsers. This application uses a custom heuristi
   Export is the same tray with the arrow down, hover an icon to see what it does
 * **Column Types:** Each column is detected as text, number, percent, currency, market cap or date; the badge in the
   header shows the type and cycles it on click. Sorting and numeric filters follow the type
+* **Numeric Filters:** `>10 <50` (both), `10, 100` (either, with a space after the comma). A comma inside a number
+  belongs to it: `>1,5` is more than one and a half, `>1,000` more than a thousand
 * **Dates:** `12/30/2025`, `2025-12-30`, `Dec-30-2025` and `30 Dec 2025` sort by time. A column is read day first when
   one of its rows cannot be month first (`30/12/2025`); filters treat a date as text
 * **Sticky Layout:** Sticky table headers, plus pinned columns: the anchor button in a column header keeps that column

@@ -123,7 +123,8 @@
  *     Operators: =, !=, >, >=, <, <=
  *     Bare number = equals: `22` means `=22`
  *     Negation shorthand: `!22` means `!=22`
- *     Space = AND, Comma = OR (same as string mode).
+ *     Space = AND, Comma = OR, except a comma inside a number: `1,5` is one and a half, `1,000` a thousand,
+ *     `10, 100` is 10 OR 100.
  *
  * - Filter input is DEBOUNCED via `FILTER_DEBOUNCE_MS` constant.
  *   The `ColumnFilterInput` component maintains its own local input state
@@ -212,6 +213,7 @@ import { ALL_COLUMN_TYPES, detectColumnType, extractNumericValue, isDayFirstColu
 import { extractValidTableData, maxRowLength } from './csvParser';
 import { createDataStore, indexedDbRecord, type DataSet } from './dataStore';
 import { decodeText } from './fileText';
+import { parseNumericToken, tokenizeFilterInput, type NumericFilterCondition } from './filterTokens';
 import { columnNames, detectHeaderRow, exportHeader, generatedName, renameColumn } from './headerRow';
 import { ExportIcon, IconButton, ImportIcon } from './icons';
 import { MenuButton } from './MenuButton';
@@ -309,7 +311,6 @@ interface LoadingState {
 // --- FILTER TYPES ---
 
 interface StringFilterCondition { type: 'string'; value: string; negated: boolean; }
-interface NumericFilterCondition { type: 'numeric'; value: number; operator: '=' | '!=' | '>' | '>=' | '<' | '<='; }
 type FilterCondition = StringFilterCondition | NumericFilterCondition;
 interface FilterExpression { orGroups: FilterCondition[][]; }
 
@@ -384,56 +385,11 @@ dbg('REMEMBER_ON_BOOT =', REMEMBER_ON_BOOT);
 // FILTER ENGINE
 // ============================================================================
 
-/**
- * In numeric mode a comma between a digit and exactly three digits is a thousands separator (>1,000),
- * not OR; write "10, 100" (with a space) for 10 OR 100.
- */
-function tokenizeFilterInput(input: string, numeric: boolean = false): string[] {
-    if (numeric) input = input.replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
-    const tokens: string[] = [];
-    let i = 0;
-    const len = input.length;
-    while (i < len) {
-        if (input[i] === ' ' || input[i] === '\t') { i++; continue; }
-        if (input[i] === ',') { tokens.push(','); i++; continue; }
-        let token = '';
-        if (input[i] === '!' && i + 1 < len) {
-            if (input[i + 1] === '"' || input[i + 1] === "'") { token = '!'; i++; }
-            else { token = '!'; i++; while (i < len && input[i] !== ' ' && input[i] !== '\t' && input[i] !== ',') { token += input[i]; i++; } tokens.push(token); continue; }
-        }
-        if (input[i] === '"' || input[i] === "'") {
-            const quote = input[i]; i++;
-            while (i < len && input[i] !== quote) { token += input[i]; i++; }
-            if (i < len) i++;
-            tokens.push(token); continue;
-        }
-        while (i < len && input[i] !== ' ' && input[i] !== '\t' && input[i] !== ',') { token += input[i]; i++; }
-        if (token) tokens.push(token);
-    }
-    return tokens;
-}
+// `tokenizeFilterInput` and `parseNumericToken` live in `filterTokens.ts`
 
 function parseStringToken(token: string): StringFilterCondition {
     const negated = token.startsWith('!');
     return { type: 'string', value: (negated ? token.slice(1) : token).toLowerCase(), negated };
-}
-
-const NUMERIC_TOKEN_REGEX = /^(!?)(>=|<=|!=|>|<|=)?\$?(-?[\d,.]+)%?$/;
-
-function parseNumericToken(token: string): NumericFilterCondition | null {
-    const match = token.match(NUMERIC_TOKEN_REGEX);
-    if (!match) return null;
-    const [, negPrefix, operatorStr, numStr] = match;
-    const value = parseFloat(numStr.replace(/,/g, ''));
-    if (isNaN(value)) return null;
-    let operator: NumericFilterCondition['operator'];
-    if (operatorStr) {
-        if (negPrefix === '!') {
-            const inv: Record<string, NumericFilterCondition['operator']> = { '>': '<=', '>=': '<', '<': '>=', '<=': '>', '=': '!=', '!=': '=' };
-            operator = inv[operatorStr] || '=';
-        } else { operator = operatorStr as NumericFilterCondition['operator']; }
-    } else { operator = negPrefix === '!' ? '!=' : '='; }
-    return { type: 'numeric', value, operator };
 }
 
 function parseFilterExpression(input: string, colType: ColumnType): FilterExpression | null {
