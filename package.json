@@ -27,7 +27,7 @@
     "@parcel/transformer-sass": "2.16.4",
     "@types/node": "26.6.11",
     "parcel": "2.16.4",
-    "sass": "1.108.1",
+    "sass": "2.3.0",
     "@tailwindcss/postcss": "4.3.5",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.3.0",
